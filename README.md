@@ -83,9 +83,9 @@ The final seeded run uses seed `529232` for calibration and `609232` for final q
 
 | Indexed dataset | Tracks / fingerprints | SQLite index | Clean known IDs | Licensed unknowns rejected | Generated holdout | Mean query latency | Top-1 error mean / median | Alternative error median / p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Generated | 50 / 2,287,464 | 175.5 MiB | 42/50 (84%) | 10/10 (100%) | 1/1 | 79.4 ms | 1.470 / 0.007 s | 0.006 / 0.013 s |
-| Licensed real-world | 20 / 1,510,392 | 134.3 MiB | 17/20 (85%) | 9/10 (90%) | 1/1 | 70.4 ms | 0.745 / 0.006 s | 0.006 / 5.684 s |
-| Combined | 70 / 3,797,856 | 327.8 MiB | 51/70 (72.9%) | 9/10 (90%) | 1/1 | 127.4 ms | 0.150 / 0.005 s | 0.005 / 0.013 s |
+| Generated | 50 / 2,287,464 | 175.5 MiB | 42/50 (84%) | 10/10 (100%) | 1/1 | 76.3 ms | 1.470 / 0.007 s | 0.006 / 0.013 s |
+| Licensed real-world | 20 / 1,510,392 | 134.3 MiB | 17/20 (85%) | 9/10 (90%) | 1/1 | 64.0 ms | 0.745 / 0.006 s | 0.006 / 5.684 s |
+| Combined | 70 / 3,797,856 | 328.1 MiB | 51/70 (72.9%) | 9/10 (90%) | 1/1 | 110.7 ms | 0.150 / 0.005 s | 0.005 / 0.013 s |
 
 The unknown false-accept rate on licensed recordings is 0/10 for the generated-only index, 1/10 for the licensed index, and 1/10 for the combined index. In the licensed and combined runs, *Oppressive Gloom* was accepted as *At Rest*. The generated holdout was rejected in all three runs. The generated-only and licensed-only index sizes were measured after `VACUUM`; the combined size is the live 70-track SQLite database. Mean recognition latency is measured on already-decoded samples and excludes audio-file decode time.
 
@@ -112,7 +112,7 @@ Raw hash overlap versus calibrated time-offset voting on the same clean known qu
 | Licensed real-world | 15/20 (75%) | 17/20 (85%) |
 | Combined | 40/70 (57.1%) | 51/70 (72.9%) |
 
-The 50-track generated V1.0 benchmark previously measured 87/100 clean queries. The V1.1 one-query-per-track result uses a different split and is not a direct improvement claim. Failure review found low or absent shared-hash evidence in most misses and similar-track confusions in a few cases. Fingerprint generation parameters remain unchanged; V1.1 adds collection metadata and calibrates rejection thresholds on separate excerpts. The strict combined cutoff reaches 90% rejection on licensed unknowns but leaves known-song accuracy below the 90% target. These small, narrow datasets should not be read as commercial-catalog performance.
+The 50-track generated V1.0 benchmark previously measured 87/100 clean queries. The V1.1 one-query-per-track result uses a different split and is not a direct improvement claim. Review of the final combined CSV shows all 19 missed known excerpts were rejected as unknown; none was returned as a wrong known track. One licensed unknown, *Oppressive Gloom*, was falsely accepted as *At Rest*. Fingerprint generation parameters remain unchanged; V1.1 adds collection metadata and calibrates rejection thresholds on separate excerpts. The strict combined cutoff reaches 90% rejection on licensed unknowns but leaves known-song accuracy below the 90% target. These small, narrow datasets should not be read as commercial-catalog performance.
 
 ## Demonstration workflow
 
@@ -122,9 +122,9 @@ The 50-track generated V1.0 benchmark previously measured 87/100 clean queries. 
 4. Open **Signal inspector**, choose a track and excerpt, and inspect the waveform, spectrogram, spectral peaks, constellation pairs, and offset-vote histogram.
 5. Open **Evaluation lab**, select generated, licensed real-world, or combined, rerun the seeded experiment, and export its query-level CSV.
 
-The local API was exercised for health, library statistics, a real-world sample, WAV upload recognition, MP3 preview, and Signal Inspector data. A five-second WAV excerpt of *Airport Lounge* matched in 202 ms. Import and delete were tested against a temporary database. The production frontend build completed.
+The app was also walked through in local Chromium with Playwright at a 1440×1100 viewport. The browser successfully used **Try a sample**, recognized the uploaded WAV excerpt as *Airport Lounge*, recorded the same licensed excerpt through MediaRecorder using Chromium's test audio device, and rendered the title-and-artist YouTube search link. During recording, the live waveform canvas drew non-empty audio data. The walkthrough also verified collection filtering, preview playback (fetched only after pressing Play), local import and deletion, all five Signal Inspector panels, combined Evaluation Lab results, and CSV download. It reported no browser page errors. This walkthrough caught and fixed a microphone stop-button hit-area issue and prevented the library from fetching every audio file's metadata on load.
 
-The computer-use browser host was unavailable in this validation session, and no microphone permission prompt or physical speaker-to-microphone recording was tested. To finish that manual check, open the app locally, click **Start listening**, grant microphone access if prompted, play one of the indexed licensed tracks through a nearby speaker, and confirm the recognized title. This does not block file-based recognition or the API tests.
+The test audio device is not a physical microphone, and it does not validate room acoustics or the browser's real permission prompt. To finish that manual device check, open the app locally, click **Start listening**, grant microphone access if prompted, play one of the indexed licensed tracks through a nearby speaker, and confirm the recognized title.
 
 ## Scope and limitations
 

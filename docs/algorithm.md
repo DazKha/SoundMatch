@@ -60,11 +60,13 @@ The V1.1 final clean set uses one five-second query for each indexed track and 1
 
 | Index | Correct known IDs | Licensed unknowns rejected | Generated unknown rejected | Mean recognition time* |
 | --- | ---: | ---: | ---: | ---: |
-| Generated, 50 tracks | 42/50 (84%) | 10/10 | 1/1 | 79.4 ms |
-| Licensed, 20 tracks | 17/20 (85%) | 9/10 | 1/1 | 70.4 ms |
-| Combined, 70 tracks | 51/70 (72.9%) | 9/10 | 1/1 | 127.4 ms |
+| Generated, 50 tracks | 42/50 (84%) | 10/10 | 1/1 | 76.3 ms |
+| Licensed, 20 tracks | 17/20 (85%) | 9/10 | 1/1 | 64.0 ms |
+| Combined, 70 tracks | 51/70 (72.9%) | 9/10 | 1/1 | 110.7 ms |
 
 \*Recognition time is measured after audio has been decoded and excludes FFmpeg file decoding. The combined index's 9/10 licensed unknown rejection is a 10% false-accept rate on this small set. *Oppressive Gloom* was accepted as *At Rest*. The result meets the 90% unknown-rejection target for this sample but misses the 90% clean known-ID target.
+
+Reviewing the final combined query CSV shows that all 19 missed known queries were rejected as unknown rather than assigned a wrong known track. This is consistent with the conservative rejection cutoff: on the combined known set, the matcher prefers an unknown result over returning a low-confidence song. The separate false accept is the unknown *Oppressive Gloom* query, which passed the cutoff as *At Rest*.
 
 On the same known queries, counting shared hashes without time-offset voting selected the correct track for 40/70 queries. Time-offset voting selected 51/70. For correctly identified combined queries, the top offset error had a 0.150 s mean and 0.005 s median. If the nearest strong alternative offset is allowed for repeated sections, error was 0.005 s median and 0.013 s at the 95th percentile.
 

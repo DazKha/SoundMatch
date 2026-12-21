@@ -71,7 +71,7 @@ a { color: inherit; text-decoration: none; }
 .record-stage::before, .record-stage::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, #0b141d 0, transparent 17%, transparent 83%, #0b141d 100%); z-index: 1; }
 .record-stage::after { background: linear-gradient(0deg, #0b141d 0, transparent 25%, transparent 82%, #0b141d 100%); z-index: 0; }
 .record-orbit { width: 108px; height: 108px; position: relative; display: grid; place-items: center; z-index: 2; }
-.orbit-ring { position: absolute; border: 1px solid #28525b; border-radius: 50%; }
+.orbit-ring { position: absolute; border: 1px solid #28525b; border-radius: 50%; pointer-events: none; }
 .ring-one { inset: 5px; }
 .ring-two { inset: -5px; border-color: #1b3540; }
 .record-button { width: 65px; height: 65px; display: grid; place-items: center; border: 1px solid #5ae0df; border-radius: 50%; color: #061319; background: #67d9db; box-shadow: 0 0 0 7px #3cb9bf1b; cursor: pointer; transition: transform .15s, background .15s; }

@@ -286,7 +286,7 @@ function TrackRow({track, index, onDelete}: {track: Track; index: number; onDele
     <div className="track-license"><span className="license-dot"/>{track.license_name || 'User supplied'}{track.license_url && <a href={track.license_url} target="_blank" rel="noreferrer" aria-label="Open license">↗</a>}</div>
     <span className="track-fps">{track.fingerprint_count.toLocaleString()} pairs</span><span className="track-duration">{timeLabel(track.duration_seconds)}</span>
     <button className="icon-button play-track" aria-label={playing ? 'Pause preview' : 'Play preview'} onClick={() => {const audio = audioRef.current;if (!audio) return;if (playing) {audio.pause(); setPlaying(false)} else {void audio.play();setPlaying(true)}}}>{playing ? <Pause size={16}/> : <Play size={16}/>}</button>
-    <audio ref={audioRef} src={audioUrl(track.id)} onEnded={() => setPlaying(false)} hidden/>
+    <audio ref={audioRef} src={audioUrl(track.id)} preload="none" onEnded={() => setPlaying(false)} hidden/>
     <button className="icon-button delete-track" aria-label={`Delete ${track.title}`} onClick={onDelete}><Trash2 size={16}/></button>
   </div>
 }
