@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import json
 import random
+import sqlite3
 import shutil
 import subprocess
 import tempfile
@@ -28,6 +29,21 @@ def _start(duration: float, length: float, seed: int) -> float:
     usable = max(0.0, duration - length - 0.5)
     # Integer arithmetic gives a stable, independent offset for each seed.
     return 0.237 + (seed * 7919 % 10000) / 10000 * usable
+
+
+def _separated_starts(duration: float, length: float, seed: int, count: int,
+                      reserved: list[float] | None = None) -> list[float]:
+    blocked = list(reserved or [])
+    starts: list[float] = []
+    minimum_gap = length + 0.5
+    for attempt in range(1_000):
+        candidate = _start(duration, length, seed + attempt * 9973)
+        if all(abs(candidate - other) >= minimum_gap for other in blocked):
+            starts.append(candidate)
+            blocked.append(candidate)
+            if len(starts) == count:
+                break
+    return starts
 
 
 def _compress_mp3(samples: np.ndarray, bitrate: str = "64k") -> np.ndarray:
@@ -92,9 +108,9 @@ def _tune(calibration: list[dict], db_path: Path) -> dict:
         top = (evidence.get("candidates") or [None])[0]
         cached.append((row, top, evidence.get("margin", 0.0)))
     best = None
-    for votes in (4, 8, 12, 16, 24, 32, 48):
-        for coverage in (0.005, 0.01, 0.02, 0.025, 0.04, 0.06, 0.08, 0.12):
-            for margin_cutoff in (0.08, 0.15, 0.25, 0.30, 0.40):
+    for votes in (8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512):
+        for coverage in (0.01, 0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.16, 0.20, 0.25):
+            for margin_cutoff in (0.08, 0.15, 0.25, 0.30, 0.40, 0.50, 0.60):
                 tp = fp = tn = fn = 0
                 for row, top, margin in cached:
                     accepted = bool(top and top["votes"] >= votes and top["coverage"] >= coverage and margin >= margin_cutoff)
@@ -122,12 +138,23 @@ def _tune(calibration: list[dict], db_path: Path) -> dict:
 def _row(condition: str, item: dict, result: dict, expected_id: str | None, timestamp_target: float | None) -> dict:
     match = result.get("match") or {}
     identified = (match.get("track") or {}).get("id")
-    offsets = [candidate["offset_seconds"] for candidate in match.get("offset_alternatives", [])]
-    error = min((abs(offset - timestamp_target) for offset in offsets), default=None) if timestamp_target is not None else None
-    return {"condition": condition, "track_id": item["track"], "query_seconds": round(item["duration"], 3),
+    candidates = result.get("candidates", [])
+    timing_candidate = next((candidate for candidate in candidates
+                             if (candidate.get("track") or {}).get("id") == expected_id), match)
+    offsets = [candidate["offset_seconds"] for candidate in timing_candidate.get("offset_alternatives", [])]
+    alternative_error = (min((abs(offset - timestamp_target) for offset in offsets), default=None)
+                         if timestamp_target is not None and expected_id else None)
+    top1_error = (abs(match["offset_seconds"] - timestamp_target)
+                  if timestamp_target is not None and identified == expected_id and "offset_seconds" in match else None)
+    return {"condition": condition, "track_id": item["track"],
+            "query_start_seconds": round(item.get("start", 0.0), 3),
+            "query_seconds": round(item["duration"], 3),
             "expected_id": expected_id or "unknown", "identified_id": identified or "unknown",
+            "unknown_group": item.get("unknown_group", "") if expected_id is None else "",
             "accepted": bool(result["matched"]), "correct": identified == expected_id if expected_id else not result["matched"],
-            "timestamp_error_seconds": round(error, 3) if error is not None else "",
+            "top1_timestamp_error_seconds": round(top1_error, 3) if top1_error is not None else "",
+            "alternative_timestamp_error_seconds": round(alternative_error, 3) if alternative_error is not None else "",
+            "timestamp_error_seconds": round(alternative_error, 3) if alternative_error is not None else "",
             "latency_ms": result["latency_ms"], "fingerprint_count": result["fingerprint_count"],
             "match_votes": match.get("votes", 0), "coverage": round(match.get("coverage", 0), 4),
             "timestamp_ambiguous": match.get("timestamp_ambiguous", False)}
@@ -293,3 +320,197 @@ def run_evaluation(db_path: Path = DB_PATH, seed: int = 529232) -> dict:
     }
     (RESULT_DIR / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
+
+
+V11_DATASETS = {"generated": "generated", "real-world-licensed": "real-world-licensed", "combined": None}
+V11_RESULT_DIR = RESULT_DIR / "v1.1"
+V11_UNKNOWN_MANIFEST = DATA_DIR / "real_world" / "licensed_artist_manifest.json"
+
+
+def _dataset_database(db_path: Path, collection: str | None, directory: Path) -> Path:
+    if collection is None:
+        return db_path
+    target = directory / "dataset.sqlite3"
+    with sqlite3.connect(db_path) as source, sqlite3.connect(target) as destination:
+        source.backup(destination)
+    with sqlite3.connect(target) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("DELETE FROM tracks WHERE collection != ?", (collection,))
+        db.commit()
+        db.execute("VACUUM")
+    return target
+
+
+def _condition_summary(rows: list[dict]) -> dict:
+    known = [row for row in rows if row["expected_id"] != "unknown"]
+    unknown = [row for row in rows if row["expected_id"] == "unknown"]
+    correct = sum(bool(row["correct"]) for row in rows)
+    rejected = sum(not row["accepted"] for row in unknown)
+    unknown_by_group = {}
+    for group in sorted({row.get("unknown_group", "unknown") for row in unknown}):
+        group_rows = [row for row in unknown if row.get("unknown_group", "unknown") == group]
+        rejected_group = sum(not row["accepted"] for row in group_rows)
+        unknown_by_group[group] = {"count": len(group_rows), "rejected": rejected_group,
+                                   "false_accepts": len(group_rows) - rejected_group,
+                                   "rejection_rate": rejected_group / max(1, len(group_rows))}
+    return {"count": len(rows), "correct": correct, "accuracy": correct / max(1, len(rows)),
+            "known_count": len(known), "known_correct": sum(bool(row["correct"]) for row in known),
+            "known_accuracy": sum(bool(row["correct"]) for row in known) / max(1, len(known)),
+            "unknown_count": len(unknown), "unknown_rejected": rejected,
+            "false_accepts": len(unknown) - rejected,
+            "false_accept_rate": (len(unknown) - rejected) / max(1, len(unknown)),
+            "unknown_by_group": unknown_by_group,
+            "mean_latency_ms": round(sum(row["latency_ms"] for row in rows) / max(1, len(rows)), 1)}
+
+
+def run_dataset_evaluation(db_path: Path = DB_PATH, dataset: str = "generated", seed: int = 529232) -> dict:
+    """Evaluate one isolated index with separate calibration and final audio excerpts."""
+    if dataset not in V11_DATASETS:
+        raise ValueError(f"Unknown dataset {dataset!r}; choose one of {', '.join(V11_DATASETS)}")
+    if not V11_UNKNOWN_MANIFEST.exists():
+        raise FileNotFoundError(f"Prepare the licensed real-world set first: {V11_UNKNOWN_MANIFEST}")
+    manifest = json.loads(V11_UNKNOWN_MANIFEST.read_text(encoding="utf-8"))
+    holdouts = [item for item in manifest["tracks"] if item["role"] == "unknown_holdout"]
+    unknown_audio = [(item, DATA_DIR / "audio" / "real-world-licensed" / f"{item['source_id']}.mp3",
+                      "licensed-real-world") for item in holdouts]
+    if HOLDOUT_AUDIO.exists():
+        unknown_audio.append(({"source_id": "keynata-rock_intense_10405", "title": "Keynata held-out track"},
+                              HOLDOUT_AUDIO, "generated-holdout"))
+    absent = [str(path) for _, path, _ in unknown_audio if not path.exists()]
+    if absent:
+        raise FileNotFoundError(f"Prepare all real-world unknown songs first; missing {len(absent)} files")
+
+    V11_RESULT_DIR.mkdir(parents=True, exist_ok=True)
+    evaluation_seed = seed + 80_000
+    with tempfile.TemporaryDirectory(prefix=f"soundmatch-{dataset}-") as temporary:
+        active_db = _dataset_database(Path(db_path), V11_DATASETS[dataset], Path(temporary))
+        tracks = list_tracks(db_path=active_db)
+        if not tracks:
+            raise FileNotFoundError(f"No indexed tracks are available for the {dataset} dataset")
+        full_audio = {track["id"]: decode_audio(track["audio_path"]) for track in tracks}
+        unknown_samples = {item["source_id"]: decode_audio(path) for item, path, _ in unknown_audio}
+
+        calibration: list[dict] = []
+        for index, track in enumerate(tracks):
+            samples = full_audio[track["id"]]
+            start = _start(len(samples) / SAMPLE_RATE, 5.0, seed + index * 101 + 301)
+            calibration.append({"samples": _clip(samples, start, 5.0), "target": track["id"],
+                                "start": start, "duration": 5.0, "track": track["id"]})
+        for index, (item, _, group) in enumerate(unknown_audio):
+            samples = unknown_samples[item["source_id"]]
+            duration = len(samples) / SAMPLE_RATE
+            eval_start = _start(duration, 10.0, evaluation_seed + 60_000 + index * 149)
+            reserved = [eval_start, eval_start + 5.0]
+            if group == "generated-holdout":
+                reserved.extend((7.13, 13.13))
+            calibration_starts = _separated_starts(duration, 5.0, seed + 50_000 + index * 137, 4, reserved)
+            for start in calibration_starts:
+                calibration.append({"samples": _clip(samples, start, 5.0), "target": None,
+                                    "start": start, "duration": 5.0, "track": item["source_id"],
+                                    "unknown_group": group})
+        thresholds = _tune(calibration, active_db)
+        if dataset == "combined":
+            (RESULT_DIR / "thresholds.json").write_text(json.dumps(thresholds, indent=2) + "\n", encoding="utf-8")
+
+        final_items: list[dict] = []
+        for index, track in enumerate(tracks):
+            samples = full_audio[track["id"]]
+            start = _start(len(samples) / SAMPLE_RATE, 10.0, evaluation_seed + index * 109 + 3_000)
+            final_items.append({"samples": _clip(samples, start, 10.0), "target": track["id"],
+                                "start": start, "duration": 10.0, "track": track["id"]})
+        for index, (item, _, group) in enumerate(unknown_audio):
+            samples = unknown_samples[item["source_id"]]
+            start = _start(len(samples) / SAMPLE_RATE, 10.0, evaluation_seed + 60_000 + index * 149)
+            final_items.append({"samples": _clip(samples, start, 10.0), "target": None,
+                                "start": start, "duration": 10.0, "track": item["source_id"],
+                                "unknown_group": group})
+
+        def recognize(item: dict, condition: str, samples: np.ndarray | None = None) -> dict:
+            query = item["samples"] if samples is None else samples
+            result = recognize_samples(query, active_db, min_votes=thresholds["min_votes"],
+                                       min_coverage=thresholds["min_coverage"], min_margin=thresholds["min_margin"])
+            row = _row(condition, item, result, item["target"], item["start"] if item["target"] else None)
+            row["dataset"] = dataset
+            return row
+
+        condition_rows: dict[str, list[dict]] = {}
+        clean_rows = []
+        duration_rows = {length: [] for length in (2, 3, 5, 10)}
+        compressed_rows = {bitrate: [] for bitrate in ("32k", "64k", "128k")}
+        noise_rows = {snr: [] for snr in (0, 10, 20)}
+        for item in final_items:
+            ten_second = item["samples"]
+            clean_item = {**item, "samples": ten_second[: 5 * SAMPLE_RATE], "duration": 5.0}
+            clean_rows.append(recognize(clean_item, "clean-5s"))
+            for length in duration_rows:
+                query_item = {**item, "samples": ten_second[: length * SAMPLE_RATE], "duration": float(length)}
+                duration_rows[length].append(recognize(query_item, f"duration-{length}s"))
+            for bitrate in compressed_rows:
+                compressed = _compress_mp3(clean_item["samples"], bitrate)
+                compressed_rows[bitrate].append(recognize({**clean_item, "duration": len(compressed) / SAMPLE_RATE},
+                                                           f"mp3-{bitrate}", compressed))
+            for snr in noise_rows:
+                rng = np.random.default_rng(evaluation_seed + snr * 100_003 + len(noise_rows[snr]))
+                signal_rms = float(np.sqrt(np.mean(clean_item["samples"] ** 2)))
+                noise_rms = signal_rms / (10 ** (snr / 20))
+                noisy = clean_item["samples"] + rng.normal(0, noise_rms, clean_item["samples"].shape).astype(np.float32)
+                noise_rows[snr].append(recognize(clean_item, f"noise-{snr}dB", noisy))
+        condition_rows["clean-5s"] = clean_rows
+        condition_rows.update({f"duration-{length}s": rows for length, rows in duration_rows.items()})
+        condition_rows.update({f"mp3-{bitrate}": rows for bitrate, rows in compressed_rows.items()})
+        condition_rows.update({f"noise-{snr}dB": rows for snr, rows in noise_rows.items()})
+
+        known_clean = [item for item in final_items if item["target"]]
+        overlap = [_overlap_winner(item["samples"][: 5 * SAMPLE_RATE], active_db) == item["target"]
+                   for item in known_clean]
+        voting = [bool(row["correct"]) for row in clean_rows if row["expected_id"] != "unknown"]
+        all_rows = [row for rows in condition_rows.values() for row in rows]
+        csv_path = V11_RESULT_DIR / f"results-{dataset}.csv"
+        with csv_path.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(all_rows[0]))
+            writer.writeheader()
+            writer.writerows(all_rows)
+
+        clean = _condition_summary(clean_rows)
+        good_matches = [row for row in clean_rows if row["expected_id"] != "unknown" and row["correct"]]
+        top1_errors = [row["top1_timestamp_error_seconds"] for row in good_matches
+                       if row["top1_timestamp_error_seconds"] != ""]
+        alternative_errors = [row["alternative_timestamp_error_seconds"] for row in good_matches
+                              if row["alternative_timestamp_error_seconds"] != ""]
+        stats = library_stats(active_db)
+        summary = {
+            "ready": True, "dataset": dataset, "seed": seed, "evaluation_seed": evaluation_seed,
+            "indexed_tracks": len(tracks), "unknown_recordings": len(unknown_audio),
+            "licensed_real_world_unknown_recordings": len(holdouts),
+            "thresholds": thresholds,
+            "calibration": {"known_count": thresholds["calibration_known"],
+                            "unknown_count": thresholds["calibration_unknown"],
+                            "known_correct": thresholds["known_correct"],
+                            "unknown_rejected": thresholds["unknown_rejected"]},
+            "final_clean": {**clean, "overall_accuracy": clean["accuracy"], "accuracy": clean["known_accuracy"],
+                            "unknown_false_accepts": clean["false_accepts"],
+                            "mean_timestamp_error_seconds": (sum(alternative_errors) / len(alternative_errors)
+                                                              if alternative_errors else None),
+                            "median_timestamp_error_seconds": float(np.median(alternative_errors)) if alternative_errors else None,
+                            "p95_timestamp_error_seconds": float(np.percentile(alternative_errors, 95)) if alternative_errors else None,
+                            "mean_top1_timestamp_error_seconds": (sum(top1_errors) / len(top1_errors)
+                                                                  if top1_errors else None),
+                            "median_top1_timestamp_error_seconds": float(np.median(top1_errors)) if top1_errors else None},
+            "conditions": {name: _condition_summary(rows) for name, rows in condition_rows.items()},
+            "overlap_baseline": {"correct": sum(overlap), "count": len(overlap),
+                                 "accuracy": sum(overlap) / max(1, len(overlap))},
+            "time_offset_voting": {"correct": sum(voting), "count": len(voting),
+                                   "accuracy": sum(voting) / max(1, len(voting))},
+            "library_stats": stats, "index_size_bytes": stats["index_bytes"],
+            "csv_file": str(csv_path),
+            "warning": ("Calibration excerpts and final excerpts use different fixed positions. MP3 and noise variants "
+                        "are synthesized from the final clips; noisy recordings are not field captures."),
+        }
+        summary_path = V11_RESULT_DIR / f"summary-{dataset}.json"
+        summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return summary
+
+
+def run_v11_benchmarks(db_path: Path = DB_PATH, seed: int = 529232) -> dict:
+    results = {dataset: run_dataset_evaluation(db_path, dataset, seed) for dataset in V11_DATASETS}
+    return {"seed": seed, "datasets": results}

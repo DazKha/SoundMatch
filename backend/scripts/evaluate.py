@@ -5,8 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.evaluation import run_evaluation
+from app.evaluation import run_v11_benchmarks
 
 if __name__ == "__main__":
-    summary = run_evaluation()
-    print(json.dumps(summary, indent=2))
+    print(json.dumps(run_v11_benchmarks(), indent=2))

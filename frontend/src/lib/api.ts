@@ -1,7 +1,7 @@
 export const API = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000'
 
 export type Track = {
-  id: string; title: string; artist: string; category: string; source_id?: string | null
+  id: string; title: string; artist: string; category: string; collection: string; source_id?: string | null
   source_url: string; source_page: string; license_name: string; license_url: string
   attribution: string; duration_seconds: number; fingerprint_count: number
 }
@@ -14,10 +14,12 @@ export type Recognition = {
   latency_ms: number; fingerprint_count: number; runner_up_votes?: number; margin?: number; query_fingerprints?: number
 }
 
-export async function getLibrary(search = '') {
-  const response = await fetch(`${API}/api/library?search=${encodeURIComponent(search)}`)
+export async function getLibrary(search = '', collection?: string) {
+  const query = new URLSearchParams({search})
+  if (collection) query.set('collection', collection)
+  const response = await fetch(`${API}/api/library?${query}`)
   if (!response.ok) throw new Error(await response.text())
-  return response.json() as Promise<{tracks: Track[]; stats: {track_count: number; fingerprint_count: number; audio_bytes: number; index_bytes: number}}>
+  return response.json() as Promise<{tracks: Track[]; stats: {track_count: number; fingerprint_count: number; audio_bytes: number; index_bytes: number; collections: Record<string, {track_count: number; fingerprint_count: number}>}}>
 }
 export async function postFile(path: string, file: File) {
   const body = new FormData(); body.append('file', file)

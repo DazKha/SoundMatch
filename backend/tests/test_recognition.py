@@ -14,7 +14,7 @@ from app.library import DB_PATH, list_tracks, recognize_samples
 
 
 def prepared_tracks():
-    tracks = list_tracks(db_path=DB_PATH)
+    tracks = list_tracks(db_path=DB_PATH, collection="generated")
     if len(tracks) < 10:
         pytest.skip("Run python scripts/prepare_library.py before the real-audio integration tests")
     return tracks

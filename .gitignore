@@ -9,5 +9,7 @@ backend/data/*.sqlite3-*
 backend/data/*.wav
 backend/data/*.mp3
 backend/data/evaluation/
+backend/data/import_reports/
+backend/data/real_world/prepare_report.json
 __pycache__/
 .pytest_cache/

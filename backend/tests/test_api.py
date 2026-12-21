@@ -23,6 +23,10 @@ def test_api_sample_upload_duplicate_preview_and_delete(tmp_path: Path):
         sample = client.post("/api/sample").json()
         assert sample["matched"]
         assert sample["match"]["track"]["id"] == "test-track"
+        assert sample["match"]["track"]["collection"] == "local"
+        local_library = client.get("/api/library", params={"collection": "local"}).json()
+        assert [track["id"] for track in local_library["tracks"]] == ["test-track"]
+        assert local_library["stats"]["collections"]["local"]["track_count"] == 1
         inspection = client.get("/api/inspect/test-track", params={"start_seconds": 6})
         assert inspection.status_code == 200
         assert inspection.json()["spectrogram"]

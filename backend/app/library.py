@@ -17,9 +17,11 @@ DATA_DIR = ROOT / "data"
 AUDIO_DIR = DATA_DIR / "audio"
 DB_PATH = DATA_DIR / "soundmatch.sqlite3"
 OFFSET_BIN_SECONDS = 0.12
-MIN_MATCH_VOTES = 48
-MIN_COVERAGE = 0.08
-MIN_MARGIN = 0.08
+# Fallback from the seeded V1.1 combined-library calibration; the generated
+# thresholds file may override these values after a benchmark run.
+MIN_MATCH_VOTES = 128
+MIN_COVERAGE = 0.06
+MIN_MARGIN = 0.60
 
 
 def active_thresholds() -> dict[str, float]:
@@ -50,6 +52,7 @@ def initialize(path: str | Path = DB_PATH) -> None:
             title TEXT NOT NULL,
             artist TEXT NOT NULL,
             category TEXT NOT NULL DEFAULT '',
+            collection TEXT NOT NULL DEFAULT 'generated',
             source_id TEXT,
             source_url TEXT NOT NULL DEFAULT '',
             source_page TEXT NOT NULL DEFAULT '',
@@ -71,6 +74,10 @@ def initialize(path: str | Path = DB_PATH) -> None:
         CREATE INDEX IF NOT EXISTS fingerprints_by_hash ON fingerprints(fingerprint_hash);
         CREATE INDEX IF NOT EXISTS fingerprints_by_track ON fingerprints(track_id);
         """)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(tracks)")}
+        if "collection" not in columns:
+            db.execute("ALTER TABLE tracks ADD COLUMN collection TEXT NOT NULL DEFAULT 'generated'")
+        db.execute("CREATE INDEX IF NOT EXISTS tracks_by_collection ON tracks(collection)")
 
 
 def _insert_fingerprints(db: sqlite3.Connection, track_id: str, fingerprints: list[Fingerprint]) -> None:
@@ -86,6 +93,7 @@ def import_audio(
     title: str,
     artist: str,
     category: str = "",
+    collection: str = "local",
     source_id: str | None = None,
     source_url: str = "",
     source_page: str = "",
@@ -124,17 +132,17 @@ def import_audio(
         destination.write_bytes(raw)
         try:
             db.execute(
-                """INSERT INTO tracks(id,title,artist,category,source_id,source_url,source_page,
+                """INSERT INTO tracks(id,title,artist,category,collection,source_id,source_url,source_page,
                    license_name,license_url,attribution,audio_path,audio_sha256,duration_seconds,fingerprint_count)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (track_id, title.strip(), artist.strip(), category, source_id, source_url, source_page,
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (track_id, title.strip(), artist.strip(), category, collection, source_id, source_url, source_page,
                  license_name, license_url, attribution, str(destination), digest, duration, len(fingerprints)),
             )
             _insert_fingerprints(db, track_id, fingerprints)
         except Exception:
             destination.unlink(missing_ok=True)
             raise
-    return {"id": track_id, "title": title, "artist": artist, "duration_seconds": duration,
+    return {"id": track_id, "title": title, "artist": artist, "collection": collection, "duration_seconds": duration,
             "fingerprint_count": len(fingerprints), "audio_sha256": digest, "duplicate": False}
 
 
@@ -148,11 +156,19 @@ def delete_track(track_id: str, db_path: str | Path = DB_PATH) -> bool:
     return True
 
 
-def list_tracks(query: str = "", db_path: str | Path = DB_PATH) -> list[dict[str, Any]]:
+def list_tracks(query: str = "", db_path: str | Path = DB_PATH, collection: str | None = None) -> list[dict[str, Any]]:
     with connect(db_path) as db:
-        if query.strip():
+        if query.strip() and collection:
+            needle = f"%{query.strip()}%"
+            rows = db.execute(
+                "SELECT * FROM tracks WHERE (title LIKE ? OR artist LIKE ?) AND collection=? ORDER BY title",
+                (needle, needle, collection),
+            )
+        elif query.strip():
             needle = f"%{query.strip()}%"
             rows = db.execute("SELECT * FROM tracks WHERE title LIKE ? OR artist LIKE ? ORDER BY title", (needle, needle))
+        elif collection:
+            rows = db.execute("SELECT * FROM tracks WHERE collection=? ORDER BY title", (collection,))
         else:
             rows = db.execute("SELECT * FROM tracks ORDER BY title")
         return [dict(row) for row in rows]
@@ -164,16 +180,22 @@ def get_track(track_id: str, db_path: str | Path = DB_PATH) -> dict[str, Any] | 
         return dict(row) if row else None
 
 
-def library_stats(db_path: str | Path = DB_PATH) -> dict[str, int | float]:
+def library_stats(db_path: str | Path = DB_PATH) -> dict[str, Any]:
     with connect(db_path) as db:
         n_tracks = db.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
         n_fingerprints = db.execute("SELECT COUNT(*) FROM fingerprints").fetchone()[0]
+        collection_stats = {
+            row[0]: {"track_count": row[1], "fingerprint_count": row[2]}
+            for row in db.execute(
+                "SELECT collection,COUNT(*),SUM(fingerprint_count) FROM tracks GROUP BY collection ORDER BY collection"
+            )
+        }
         # Files may live alongside a temporary test database, so sum their actual sizes.
         paths = [r[0] for r in db.execute("SELECT audio_path FROM tracks")]
     audio_bytes = sum(Path(p).stat().st_size for p in paths if Path(p).exists())
     index_bytes = Path(db_path).stat().st_size if Path(db_path).exists() else 0
     return {"track_count": n_tracks, "fingerprint_count": n_fingerprints,
-            "audio_bytes": audio_bytes, "index_bytes": index_bytes}
+            "audio_bytes": audio_bytes, "index_bytes": index_bytes, "collections": collection_stats}
 
 
 def match_fingerprints(

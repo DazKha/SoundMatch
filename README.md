@@ -1,40 +1,37 @@
 # SoundMatch
 
-SoundMatch is a small, local-first music recognition and discovery application for CS232 Multimedia Computing at UIT. It records or accepts short audio, makes time-frequency fingerprints, searches a SQLite index, and explains the match with a signal inspector and a reproducible evaluation lab.
+SoundMatch is a local-first music recognition project for CS232 Multimedia Computing at UIT. It records or uploads a short clip, generates time-frequency fingerprints, searches a SQLite index, and shows the signal features used to make the match.
 
-## Data and licensing
+## Dataset and licensing
 
-The checked-in JSON manifest pins 50 downloadable MP3 URLs and one separately held-out evaluation song to a Keynata Commons repository commit. Keynata Commons dedicates generated tracks to [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/); its [project page](https://carf-coder.github.io/keynata-commons/) describes the catalog and composition process. These are actual audio tracks, but they are rule-generated examples rather than a representative commercial music catalog. That keeps the starter library manageable, legally clear, and reproducible. SoundMatch does not call an external recognition service.
+The chart reference is a dated list of 50 unique songs: the top 25 of the Billboard Hot 100 for the week of 2026-12-19, followed by the highest-ranking distinct songs in the Official UK Singles Chart for 2026-12-18 through 2026-12-24. See [`chart_manifest.json`](backend/data/real_world/chart_manifest.json) and its [Billboard](https://ca.billboard.com/charts/hot-100/2026-12-19) and [Official Charts](https://www.officialcharts.com/charts/singles-chart/20261218/7501/) source pages. The chart manifest records titles, artists, ranks, metadata, and audio status separately. **None of the 50 commercial recordings has verified, authorized audio in this project (0/50).** The chart list is not an indexed music library.
 
-The manifest records each title, artist label, source ID, pinned download URL, source page, license, and expected SHA-256. Preparation checks the hash before indexing and refuses repeated source IDs or duplicate audio hashes. The holdout track is downloaded for unknown-song experiments but is never indexed. Manual imports are recorded as user supplied unless the user enters license information.
+The licensed real-artist fallback is a separate collection of 20 Kevin MacLeod recordings downloaded from Incompetech and indexed after FFmpeg decoding. Ten different recordings are downloaded as unknown-song holdouts and are kept outside the index. Each track’s official page, direct audio URL, CC BY 4.0 license, attribution, duration, and SHA-256 are pinned in [`licensed_artist_manifest.json`](backend/data/real_world/licensed_artist_manifest.json). For example, the official page for [Monkeys Spinning Monkeys](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1400011) shows its [CC BY 4.0 license](https://creativecommons.org/licenses/by/4.0/).
 
-Downloaded audio, the SQLite database, calibrated thresholds, and benchmark outputs live under `backend/data/` and are ignored by Git. `backend/data/manifest.json` and `backend/data/evaluation_manifest.json` contain the reproducible inputs.
+The original 50-track Keynata Commons collection remains the generated benchmark set. Its files and the generated unknown holdout are prepared by script and are not committed. The local Music folder contained 209 supported files during source investigation, but their provenance and permissions were not verified, so they were not indexed or copied into this project.
+
+All downloaded audio, imported files, SQLite databases, calibrated thresholds, and query-level results stay under ignored `backend/data/` paths. Manifests and preparation scripts are committed; audio and generated databases are not.
 
 ## Requirements
 
-- Python 3.10 or newer with NumPy, SciPy, FastAPI, Uvicorn, and `python-multipart`
-- FFmpeg available on `PATH`
+- Python 3.10 or newer
+- FFmpeg and FFprobe on `PATH`
 - Node.js 20 or newer and npm
-- Network access for the first data preparation step
 
-Librosa is not used. FFmpeg handles format decoding and resampling; NumPy and SciPy handle the signal processing. SQLite is included with Python.
+The backend uses FFmpeg for audio decoding and resampling, NumPy/SciPy for signal processing, FastAPI for the local API, and SQLite for the index. Librosa is not needed by this implementation.
 
-## Setup and run
+## Prepare and run
 
 From the repository root:
 
 ```bash
 python3 -m pip install -r backend/requirements.txt
 python3 backend/scripts/prepare_library.py
-```
-
-Preparation downloads and indexes fifty tracks, verifies their pinned SHA-256 hashes, and downloads the unindexed unknown-song holdout. The full indexing run took about two minutes on the development machine.
-
-Run the seeded calibration and evaluation once. It writes calibrated thresholds and real query-level results under the ignored `backend/data/evaluation/` folder:
-
-```bash
+python3 backend/scripts/prepare_real_world.py
 python3 backend/scripts/evaluate.py
 ```
+
+The first preparation command downloads and indexes the 50 generated benchmark tracks and downloads their separate generated holdout. The second verifies the pinned hashes, decodes and indexes 20 licensed artist tracks, and downloads 10 unindexed real-world holdouts. Evaluation calibrates and reports generated, licensed real-world, and combined datasets separately. Its seeded CSV and JSON output goes under ignored `backend/data/evaluation/v1.1/`.
 
 Start the API and frontend in separate terminals:
 
@@ -44,66 +41,97 @@ uvicorn app.api:app --app-dir backend --reload --host 127.0.0.1 --port 8000
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-Open <http://127.0.0.1:5173>. The API docs are at <http://127.0.0.1:8000/docs>. To evaluate again, use the Evaluation Lab page or run `python3 backend/scripts/evaluate.py`.
+Open <http://127.0.0.1:5173>. FastAPI docs are at <http://127.0.0.1:8000/docs>. The Evaluation Lab can rerun one selected dataset; the CLI can do the same with `python3 backend/scripts/evaluate_v1_1.py --dataset real-world-licensed` (also accepts `generated`, `combined`, or `all`).
 
-## Tests and build
+## Import a local music directory
 
-After preparing the library:
+The batch importer reads title, artist, album, and date tags with FFprobe. When tags are missing, it parses `Artist - Title.ext` filenames. It supports MP3, M4A, AAC, WAV, and FLAC and copies the original format without transcoding.
+
+Import all supported local files:
+
+```bash
+python3 backend/scripts/import_directory.py --directory /path/to/music --collection local
+```
+
+Match only files against the 50-song chart manifest:
+
+```bash
+python3 backend/scripts/import_directory.py --directory /path/to/music --collection popular
+```
+
+The `popular` mode reports imported matches, duplicates, unmatched files, errors, and chart songs still missing audio. Chart metadata does not verify a file’s license; imported local audio is recorded as “User supplied (not verified).” Reports are written under ignored `backend/data/import_reports/`. Repeating an import does not create duplicate audio hashes or fingerprint records.
+
+## Tests and production build
 
 ```bash
 cd backend
 python3 -m pytest -q
 cd ../frontend
+npm ci
 npm run build
 ```
 
-The backend suite covers deterministic fingerprint generation, ten random and frame-unaligned five-second excerpts, timestamp alternatives, silence, a separate unindexed song, generated speech when macOS `say` is available, synthetic environmental noise, and API recognition/import/duplicate/preview/delete flows. Result: 16 passed with one Starlette/httpx deprecation warning. The API can record actual microphone audio in the browser. A speaker-to-microphone round trip remains unverified: this host listed its built-in microphone, but an FFmpeg capture stalled before producing a file, and browser control was unavailable during this validation session.
+Backend tests cover fingerprint determinism, unaligned excerpts, unknown rejection, collection-aware API output, import deduplication, preview, signal inspection, and deletion. Results and known environment limitations are listed under the benchmark and demonstration sections below.
 
-## Current benchmark
+## V1.1 benchmark results
 
-The following measurements were produced by `python3 backend/scripts/evaluate.py` on the 50-track index. The seed fixed both the calibration split (`529232`) and a separate final evaluation split (`609232`). Thresholds were selected on the calibration split and then held fixed for the final split.
+The final seeded run uses seed `529232` for calibration and `609232` for final query positions. Final positions are kept separate from calibration positions. Each dataset has 10 distinct licensed real-world unknown recordings plus one generated unknown holdout. The clean table uses one 5-second excerpt per indexed track and one excerpt per unknown recording. Offset error is measured for correctly identified known tracks. The alternative error uses the nearest supported offset for repeated sections; top-1 error uses the winning offset only.
 
-| Experiment | Result |
-| --- | ---: |
-| Final clean identification | 87 / 100 (87%) |
-| Final unknown-song rejection | 4 / 4 (100%); 0 / 4 false accepts |
-| Calibration known clips | 90 / 101 correct |
-| Calibration unknown clips | 8 / 8 rejected (held-out song, synthetic ambient noise, and speech) |
-| Five-second clean excerpt condition | 87 / 100 known IDs and 4 / 4 unknown decisions correct |
-| Durations 2, 3, 5, and 10 seconds | 5 / 5 correct at each tested duration |
-| MP3 re-encode at 64 kbit/s | 85 / 100 correct |
-| Added Gaussian noise at 0 dB SNR | 11 / 100 known IDs correct (11%) |
-| Synthetic ambient noise rejection | 1 / 1 |
-| Generated speech rejection | 1 / 1 |
-| Hash-overlap baseline | 78 / 100 correct |
-| Time-offset voting | 87 / 100 correct |
-| Mean recognition processing latency | 83.7 ms |
-| Timestamp error | mean 0.0079 s, median 0.0060 s, p95 0.013 s |
-| Indexed tracks / fingerprints | 50 / 2,287,464 |
-| Audio files / SQLite index | 134.6 MB / 194.6 MB |
+| Indexed dataset | Tracks / fingerprints | SQLite index | Clean known IDs | Licensed unknowns rejected | Generated holdout | Mean query latency | Top-1 error mean / median | Alternative error median / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Generated | 50 / 2,287,464 | 175.5 MiB | 42/50 (84%) | 10/10 (100%) | 1/1 | 79.4 ms | 1.470 / 0.007 s | 0.006 / 0.013 s |
+| Licensed real-world | 20 / 1,510,392 | 134.3 MiB | 17/20 (85%) | 9/10 (90%) | 1/1 | 70.4 ms | 0.745 / 0.006 s | 0.006 / 5.684 s |
+| Combined | 70 / 3,797,856 | 327.8 MiB | 51/70 (72.9%) | 9/10 (90%) | 1/1 | 127.4 ms | 0.150 / 0.005 s | 0.005 / 0.013 s |
 
-The timestamp metric uses the nearest supported offset when repeated musical sections produce several plausible positions; SoundMatch returns these alternatives and flags ambiguity. The clean and unknown rates use 100 known five-second excerpts and four excerpts from a separate held-out song. The unknown sample is small. The benchmark corpus consists of generated tracks, so the percentages do not establish performance on a general music catalog. The 0 dB noise result shows that strong noise can prevent a match. The clean recognition result falls short of the 90% target; the four unknown clips meet the 90% rejection target, but that sample is too small to claim broad reliability.
+The unknown false-accept rate on licensed recordings is 0/10 for the generated-only index, 1/10 for the licensed index, and 1/10 for the combined index. In the licensed and combined runs, *Oppressive Gloom* was accepted as *At Rest*. The generated holdout was rejected in all three runs. The generated-only and licensed-only index sizes were measured after `VACUUM`; the combined size is the live 70-track SQLite database. Mean recognition latency is measured on already-decoded samples and excludes audio-file decode time.
 
-A live API check recognized one five-second stereo WAV upload in 459.8 ms including FFmpeg decode, fingerprint generation, and matching. The 83.7 ms benchmark mean measures recognition processing on already-decoded queries.
+| Condition | Generated known / unknown | Licensed known / unknown | Combined known / unknown |
+| --- | ---: | ---: | ---: |
+| 2-second excerpt | 22/50 · 11/11 | 13/20 · 11/11 | 24/70 · 11/11 |
+| 3-second excerpt | 39/50 · 11/11 | 19/20 · 11/11 | 37/70 · 11/11 |
+| 5-second excerpt | 42/50 · 11/11 | 17/20 · 10/11 | 51/70 · 10/11 |
+| 10-second excerpt | 40/50 · 8/11 | 15/20 · 10/11 | 44/70 · 10/11 |
+| MP3 32 kbit/s | 43/50 · 11/11 | 18/20 · 10/11 | 42/70 · 10/11 |
+| MP3 64 kbit/s | 45/50 · 11/11 | 16/20 · 10/11 | 46/70 · 10/11 |
+| MP3 128 kbit/s | 45/50 · 11/11 | 16/20 · 10/11 | 46/70 · 10/11 |
+| Gaussian noise, 0 dB SNR | 3/50 · 11/11 | 1/20 · 11/11 | 2/70 · 11/11 |
+| Gaussian noise, 10 dB SNR | 26/50 · 10/11 | 7/20 · 11/11 | 20/70 · 10/11 |
+| Gaussian noise, 20 dB SNR | 39/50 · 11/11 | 9/20 · 9/11 | 33/70 · 10/11 |
+
+Each cell is `known correct / known queries · unknown rejected / 11`. The unknown group is the 10 real-world recordings plus the generated holdout. Noise and MP3 conditions are synthesized deterministically from fixed query positions; they are not field recordings. At 0 dB SNR, noise RMS equals signal RMS.
+
+Raw hash overlap versus calibrated time-offset voting on the same clean known query set:
+
+| Dataset | Shared-hash overlap top ID | Time-offset voting |
+| --- | ---: | ---: |
+| Generated | 40/50 (80%) | 42/50 (84%) |
+| Licensed real-world | 15/20 (75%) | 17/20 (85%) |
+| Combined | 40/70 (57.1%) | 51/70 (72.9%) |
+
+The 50-track generated V1.0 benchmark previously measured 87/100 clean queries. The V1.1 one-query-per-track result uses a different split and is not a direct improvement claim. Failure review found low or absent shared-hash evidence in most misses and similar-track confusions in a few cases. Fingerprint generation parameters remain unchanged; V1.1 adds collection metadata and calibrates rejection thresholds on separate excerpts. The strict combined cutoff reaches 90% rejection on licensed unknowns but leaves known-song accuracy below the 90% target. These small, narrow datasets should not be read as commercial-catalog performance.
 
 ## Demonstration workflow
 
-1. Open **Recognize** and click **Try sample**. SoundMatch submits a real five-second excerpt from the indexed library to the same fingerprint matcher used for uploads.
-2. Review the identified track, vote count, confidence coverage, timestamp, source attribution, and YouTube search link.
-3. Upload a different excerpt or record from a nearby speaker to try an end-to-end query.
-4. Open **Music library** to search, preview, import, or delete tracks.
-5. Open **Signal inspector**, select a track and excerpt position, then inspect its waveform, spectrogram, peaks, constellation pairs, and offset-vote histogram.
-6. Open **Evaluation lab**, rerun the seeded experiments, compare offset voting with hash overlap, and export the query-level CSV.
+1. On **Recognize**, click **Try sample** to send a real excerpt from the indexed licensed collection through the matcher.
+2. Upload an audio file to test recognition. The result shows the title, artist, timestamp, votes, coverage, latency, attribution, and YouTube search link.
+3. Open **Music library** to search or filter by collection, preview audio, import a track, and delete a test import.
+4. Open **Signal inspector**, choose a track and excerpt, and inspect the waveform, spectrogram, spectral peaks, constellation pairs, and offset-vote histogram.
+5. Open **Evaluation lab**, select generated, licensed real-world, or combined, rerun the seeded experiment, and export its query-level CSV.
+
+The local API was exercised for health, library statistics, a real-world sample, WAV upload recognition, MP3 preview, and Signal Inspector data. A five-second WAV excerpt of *Airport Lounge* matched in 202 ms. Import and delete were tested against a temporary database. The production frontend build completed.
+
+The computer-use browser host was unavailable in this validation session, and no microphone permission prompt or physical speaker-to-microphone recording was tested. To finish that manual check, open the app locally, click **Start listening**, grant microphone access if prompted, play one of the indexed licensed tracks through a nearby speaker, and confirm the recognized title. This does not block file-based recognition or the API tests.
 
 ## Scope and limitations
 
-- The corpus contains 50 indexed CC0 generated tracks and one held-out generated track, not popular/commercial songs. The manifest can be extended with individually verified CC0 files.
-- Peak matching is sensitive to large amounts of background noise, short or low-energy clips, and audio that overlaps another indexed track.
-- Repeated sections can yield several valid time offsets. These are shown instead of hidden.
-- Browser microphone access requires a user grant and a supported browser. No microphone prompt or physical speaker test was possible during this validation session.
-- The UI provides a YouTube search URL only. No YouTube API key or metadata integration is used.
-- Recognition history and AI genre tagging are intentionally absent.
+- No audio for the 50 chart songs is available in the committed project. Reaching the popular-chart target requires authorized local audio files; `--collection popular` is the batch-import path.
+- The licensed fallback comes from one artist and contains 20 indexed recordings. It is real music, but it is not a representative commercial catalog.
+- On the combined index, the current conservative cutoff recognizes 51/70 clean known clips and rejects 9/10 licensed unknown clips. The clean-known target is not met; the false-accept target is met on this small holdout only.
+- Very short clips and strong background noise produce fewer stable fingerprints. Repeated sections can produce several plausible timestamps.
+- User-supplied local audio is not redistributed by the project. License information should be recorded accurately when importing it.
+- The YouTube integration only creates a title-and-artist search link. No YouTube API key is required.
+- Recognition history, AI tagging, authentication, and remote infrastructure are out of scope.

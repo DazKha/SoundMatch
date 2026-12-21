@@ -16,6 +16,10 @@ type Inspection = {
   fingerprint_count: number; votes: {offset_seconds: number; votes: number}[]; match: Recognition
 }
 type Summary = Record<string, any>
+type LibraryStats = {
+  track_count: number; fingerprint_count: number; audio_bytes: number; index_bytes: number
+  collections: Record<string, {track_count: number; fingerprint_count: number}>
+}
 
 const navItems: {id: Page; label: string; icon: typeof AudioLines}[] = [
   {id: 'recognize', label: 'Recognize', icon: AudioLines},
@@ -27,7 +31,7 @@ const navItems: {id: Page; label: string; icon: typeof AudioLines}[] = [
 export default function App() {
   const [page, setPage] = useState<Page>('recognize')
   const [tracks, setTracks] = useState<Track[]>([])
-  const [stats, setStats] = useState({track_count: 0, fingerprint_count: 0, audio_bytes: 0, index_bytes: 0})
+  const [stats, setStats] = useState<LibraryStats>({track_count: 0, fingerprint_count: 0, audio_bytes: 0, index_bytes: 0, collections: {}})
   const [notice, setNotice] = useState('')
   const [engineReady, setEngineReady] = useState(false)
   const refresh = async (search = '') => {
@@ -191,8 +195,8 @@ function Recognize({tracks, engineReady}: {tracks: Track[]; engineReady: boolean
           <label className="button button-secondary"><Upload size={16}/> Upload audio<input type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac" hidden onChange={(event) => void upload(event.target.files?.[0])}/></label>
         </div>
         <div className="sample-divider"><span/> OR TRY THE ENGINE <span/></div>
-        <div className="try-sample-row"><div className="sample-icon"><Sparkles size={17}/></div><div className="sample-description"><b>Try a sample</b><span>Run a real excerpt from the indexed library</span></div>
-          <div className="sample-select-wrap"><select aria-label="Choose a sample track" value={sampleTrack} onChange={(e) => setSampleTrack(e.target.value)}><option value="">Choose a track</option>{tracks.map((track) => <option key={track.id} value={track.id}>{track.title}</option>)}</select><ChevronDown size={15}/></div>
+        <div className="try-sample-row"><div className="sample-icon"><Sparkles size={17}/></div><div className="sample-description"><b>Try a sample</b><span>Defaults to a licensed artist track when available</span></div>
+          <div className="sample-select-wrap"><select aria-label="Choose a sample track" value={sampleTrack} onChange={(e) => setSampleTrack(e.target.value)}><option value="">Automatic real-world sample</option>{tracks.map((track) => <option key={track.id} value={track.id}>{track.title} · {collectionLabel(track.collection)}</option>)}</select><ChevronDown size={15}/></div>
           <button className="button button-quiet" disabled={loading || !tracks.length} onClick={() => void trySample()}><Play size={15} fill="currentColor"/> Try sample</button>
         </div>
         {error && <div className="notice error-notice"><CircleHelp size={16}/>{error}</div>}
@@ -219,7 +223,7 @@ function statsSummary(count: number) { return `${count} track${count === 1 ? '' 
 function RecognitionResult({result, sourceLabel}: {result: Recognition; sourceLabel: string}) {
   const match = result.match
   if (!result.matched || !match) return <section className="panel result-panel unknown-result"><div className="result-symbol"><Search size={22}/></div><div className="result-main"><span className="panel-label">NO MATCH FOUND</span><h2>We couldn’t identify this clip</h2><p>{result.reason || 'This audio did not produce a confident fingerprint match.'} Try a longer or clearer clip, or use the sample picker to hear how matching works.</p><div className="result-stats"><Metric label="Fingerprint pairs" value={result.fingerprint_count.toLocaleString()}/><Metric label="Recognition time" value={`${result.latency_ms} ms`}/><Metric label="Audio source" value={sourceLabel}/></div></div></section>
-  return <section className="panel result-panel"><div className="result-cover"><Music2 size={29}/><span>SM</span></div><div className="result-main"><div className="match-eyebrow"><span className="match-check"><Check size={13}/></span> MATCH FOUND <span className="match-source">· {sourceLabel}</span></div><h2>{match.track.title}</h2><p className="artist-line">{match.track.artist} <span className="category-pill">{match.track.category || 'Library import'}</span></p>
+  return <section className="panel result-panel"><div className="result-cover"><Music2 size={29}/><span>SM</span></div><div className="result-main"><div className="match-eyebrow"><span className="match-check"><Check size={13}/></span> MATCH FOUND <span className="match-source">· {sourceLabel}</span></div><h2>{match.track.title}</h2><p className="artist-line">{match.track.artist} <span className="category-pill">{collectionLabel(match.track.collection)}</span></p>
       <div className="result-stats"><Metric label="Estimated track position" value={timeLabel(match.offset_seconds)}/><Metric label="Recognition time" value={`${result.latency_ms} ms`}/><Metric label="Offset votes" value={match.votes.toLocaleString()}/><Metric label="Clip coverage" value={`${(match.coverage * 100).toFixed(1)}%`}/></div>
       {match.timestamp_ambiguous && <div className="timestamp-note"><Signal size={15}/><span>This excerpt also appears at {match.offset_alternatives.slice(1, 4).map((item) => timeLabel(item.offset_seconds)).join(', ')}. Repeated sections can create several plausible positions.</span></div>}
       {match.track.attribution && <div className="attribution-line">{match.track.attribution} {match.track.source_page && <a href={match.track.source_page} target="_blank" rel="noreferrer">Source ↗</a>}</div>}
@@ -227,8 +231,9 @@ function RecognitionResult({result, sourceLabel}: {result: Recognition; sourceLa
 }
 function Metric({label, value}: {label: string; value: string}) { return <div className="metric"><span>{label}</span><b>{value}</b></div> }
 
-function MusicLibrary({tracks, stats, refresh}: {tracks: Track[]; stats: {track_count: number; fingerprint_count: number; audio_bytes: number; index_bytes: number}; refresh: (search?: string) => void}) {
+function MusicLibrary({tracks, stats, refresh}: {tracks: Track[]; stats: LibraryStats; refresh: (search?: string) => void}) {
   const [search, setSearch] = useState('')
+  const [collectionFilter, setCollectionFilter] = useState('all')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -239,13 +244,14 @@ function MusicLibrary({tracks, stats, refresh}: {tracks: Track[]; stats: {track_
   const [sourcePage, setSourcePage] = useState('')
   const [attribution, setAttribution] = useState('')
   const [showImport, setShowImport] = useState(false)
+  const visibleTracks = collectionFilter === 'all' ? tracks : tracks.filter((track) => track.collection === collectionFilter)
   useEffect(() => { const id = window.setTimeout(() => refresh(search), 180); return () => window.clearTimeout(id) }, [search])
   const importTrack = async (event: React.FormEvent) => {
     event.preventDefault(); if (!file) return
     setBusy(true); setMessage('Indexing audio…')
     const body = new FormData(); body.append('file', file); body.append('title', title); body.append('artist', artist)
     body.append('license_name', licenseName || 'User supplied'); body.append('license_url', licenseUrl)
-    body.append('source_page', sourcePage); body.append('attribution', attribution)
+    body.append('source_page', sourcePage); body.append('attribution', attribution); body.append('collection', 'local')
     try { const response = await fetch(`${API}/api/import`, {method: 'POST', body}); const data = await response.json(); if (!response.ok) throw new Error(data.detail)
       setMessage(data.track.duplicate ? 'This audio is already indexed.' : `Indexed ${data.track.fingerprint_count.toLocaleString()} fingerprints.`)
       setShowImport(false); setFile(null); setTitle(''); setArtist(''); refresh(search)
@@ -266,8 +272,8 @@ function MusicLibrary({tracks, stats, refresh}: {tracks: Track[]; stats: {track_
       <div className="form-actions"><span>Audio is decoded and fingerprinted locally. Only import audio you have permission to use.</span><button className="button button-primary" disabled={busy || !file}>{busy ? <><LoaderCircle className="spin" size={16}/> Indexing</> : 'Index track'}</button></div>
     </form>}
     {message && <div className="notice info-notice"><Check size={15}/>{message}<button onClick={() => setMessage('')} aria-label="Dismiss"><X size={15}/></button></div>}
-    <section className="panel library-panel"><div className="library-toolbar"><div><span className="panel-label">LIBRARY CONTENTS</span><h2>{tracks.length} {tracks.length === 1 ? 'track' : 'tracks'}</h2></div><label className="search-field"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search title or artist"/><kbd>⌘ K</kbd></label></div>
-      {tracks.length ? <div className="track-list">{tracks.map((track, index) => <TrackRow key={track.id} track={track} index={index} onDelete={() => void remove(track)}/>)}</div> : <div className="empty-state"><Disc3 size={24}/><b>No tracks found</b><span>Import a file or clear the search.</span></div>}
+    <section className="panel library-panel"><div className="library-toolbar"><div><span className="panel-label">LIBRARY CONTENTS</span><h2>{visibleTracks.length} {visibleTracks.length === 1 ? 'track' : 'tracks'}</h2></div><div className="library-filters"><label className="collection-filter">Collection<select value={collectionFilter} onChange={(e) => setCollectionFilter(e.target.value)}><option value="all">All collections</option>{Object.keys(stats.collections).map((key) => <option key={key} value={key}>{collectionLabel(key)} · {stats.collections[key].track_count}</option>)}</select></label><label className="search-field"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search title or artist"/><kbd>⌘ K</kbd></label></div></div>
+      {visibleTracks.length ? <div className="track-list">{visibleTracks.map((track, index) => <TrackRow key={track.id} track={track} index={index} onDelete={() => void remove(track)}/>)}</div> : <div className="empty-state"><Disc3 size={24}/><b>No tracks found</b><span>Import a file or clear the search.</span></div>}
     </section>
   </>
 }
@@ -276,13 +282,16 @@ function TrackRow({track, index, onDelete}: {track: Track; index: number; onDele
   const [playing, setPlaying] = useState(false); const audioRef = useRef<HTMLAudioElement>(null)
   const colors = ['art-cyan', 'art-violet', 'art-amber', 'art-slate']
   return <div className="track-row"><span className="track-index">{String(index + 1).padStart(2, '0')}</span><div className={`track-art ${colors[index % colors.length]}`}><Music2 size={17}/></div>
-    <div className="track-info"><b>{track.title}</b><span>{track.artist} <i>·</i> {track.category || 'Imported audio'}</span></div>
+    <div className="track-info"><b>{track.title}</b><span>{track.artist} <i>·</i> {track.category || 'Music track'} <i>·</i> <em className="collection-pill">{collectionLabel(track.collection)}</em></span></div>
     <div className="track-license"><span className="license-dot"/>{track.license_name || 'User supplied'}{track.license_url && <a href={track.license_url} target="_blank" rel="noreferrer" aria-label="Open license">↗</a>}</div>
     <span className="track-fps">{track.fingerprint_count.toLocaleString()} pairs</span><span className="track-duration">{timeLabel(track.duration_seconds)}</span>
     <button className="icon-button play-track" aria-label={playing ? 'Pause preview' : 'Play preview'} onClick={() => {const audio = audioRef.current;if (!audio) return;if (playing) {audio.pause(); setPlaying(false)} else {void audio.play();setPlaying(true)}}}>{playing ? <Pause size={16}/> : <Play size={16}/>}</button>
     <audio ref={audioRef} src={audioUrl(track.id)} onEnded={() => setPlaying(false)} hidden/>
     <button className="icon-button delete-track" aria-label={`Delete ${track.title}`} onClick={onDelete}><Trash2 size={16}/></button>
   </div>
+}
+function collectionLabel(collection: string) {
+  return ({generated: 'Generated benchmark', 'real-world-licensed': 'Licensed artist music', 'popular-us-uk': 'US–UK chart import', local: 'Local import', combined: 'Combined library'} as Record<string, string>)[collection] ?? collection
 }
 
 function SignalInspector({tracks}: {tracks: Track[]}) {
@@ -361,18 +370,19 @@ function EvaluationLab() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [lastRun, setLastRun] = useState('')
-  const load = async () => {try {const response=await fetch(`${API}/api/evaluation/results`);const data=await response.json();if(data.ready){setSummary(data);setLastRun('Saved local benchmark')}} catch {}}
-  useEffect(() => { void load() }, [])
-  const run = async () => {setBusy(true);setError('');try{const response=await fetch(`${API}/api/evaluation/run`,{method:'POST'});const data=await response.json();if(!response.ok)throw new Error(data.detail??'Benchmark failed');setSummary(data);setLastRun('Just completed')}catch(caught){setError(caught instanceof Error?caught.message:'Benchmark failed')}finally{setBusy(false)}}
+  const [dataset, setDataset] = useState('combined')
+  const load = async () => {setSummary(null);try {const response=await fetch(`${API}/api/evaluation/results?dataset=${encodeURIComponent(dataset)}`);const data=await response.json();if(data.ready){setSummary(data);setLastRun('Saved local benchmark')}} catch {}}
+  useEffect(() => { void load() }, [dataset])
+  const run = async () => {setBusy(true);setError('');try{const response=await fetch(`${API}/api/evaluation/run?dataset=${encodeURIComponent(dataset)}`,{method:'POST'});const data=await response.json();if(!response.ok)throw new Error(data.detail??'Benchmark failed');setSummary(data);setLastRun('Just completed')}catch(caught){setError(caught instanceof Error?caught.message:'Benchmark failed')}finally{setBusy(false)}}
   const clean=summary?.final_clean;const conditions=summary?.conditions
   return <>
-    <SectionTitle eyebrow="REPRODUCIBLE EXPERIMENTS" title="Evaluation lab" description="Run small, seeded checks on separate calibration and evaluation excerpts." right={<button className="button button-primary" onClick={() => void run()} disabled={busy}>{busy?<><LoaderCircle size={16} className="spin"/> Running tests</>:<><FlaskConical size={16}/> Run evaluation</>}</button>}/>
+    <SectionTitle eyebrow="REPRODUCIBLE EXPERIMENTS" title="Evaluation lab" description="Each collection uses separate calibration and final excerpts; variants share fixed query positions." right={<div className="evaluation-actions"><label>Dataset<select aria-label="Evaluation dataset" value={dataset} onChange={(e)=>setDataset(e.target.value)}><option value="generated">Generated · 50 tracks</option><option value="real-world-licensed">Licensed real-world · 20 tracks</option><option value="combined">Combined library · 70 tracks</option></select></label><button className="button button-primary" onClick={() => void run()} disabled={busy}>{busy?<><LoaderCircle size={16} className="spin"/> Running tests</>:<><FlaskConical size={16}/> Run evaluation</>}</button></div>}/>
     {error && <div className="notice error-notice">{error}</div>}
     {!summary && <div className="panel inspector-placeholder"><div className="placeholder-mark"><FlaskConical size={23}/></div><b>No benchmark results yet</b><span>Run the seeded evaluation to measure actual matches, false accepts and latency.</span></div>}
     {summary && <>
-      <div className="evaluation-banner"><div><span className="panel-label">CURRENT RUN · SEED {summary.seed}</span><b>{summary.indexed_tracks} indexed tracks · calibration and final excerpts are separate</b><span>{lastRun} · held-out track stays outside the library index</span></div><a className="button button-secondary" href={`${API}/api/evaluation/results.csv`} download><Download size={15}/> Export CSV</a></div>
-      <div className="stats-grid eval-stats"><StatCard icon={<Check size={17}/>} label="CLEAN ACCURACY" value={percent(clean?.accuracy)}/><StatCard icon={<CircleHelp size={17}/>} label="UNKNOWN FALSE ACCEPTS" value={`${clean?.false_accept_rate === undefined ? '—' : Math.round(clean.false_accept_rate * clean.unknown_count)}/${clean?.unknown_count}`}/><StatCard icon={<Activity size={17}/>} label="MEAN RECOGNITION" value={`${clean?.mean_latency_ms ?? '—'} ms`}/><StatCard icon={<Signal size={17}/>} label="MEAN OFFSET ERROR" value={`${clean?.mean_timestamp_error_seconds?.toFixed(3) ?? '—'} s`}/></div>
-      <div className="eval-grid"><section className="panel eval-panel"><div className="panel-header-line"><div><span className="panel-label">CLEAN MATCHES</span><h2>Final evaluation</h2></div><span className="big-stat">{clean?.known_correct}/{clean?.known_count}</span></div><div className="metric-lines"><div><span>Known excerpts correct</span><b>{percent(clean?.accuracy)}</b></div><div><span>Unknown excerpts rejected</span><b>{clean?.unknown_rejected}/{clean?.unknown_count}</b></div><div><span>False acceptance rate</span><b>{percent(clean?.false_accept_rate)}</b></div><div><span>Median timestamp error</span><b>{clean?.median_timestamp_error_seconds?.toFixed(3)} s</b></div><div><span>95th percentile error</span><b>{clean?.p95_timestamp_error_seconds?.toFixed(3)} s</b></div><div><span>Calibration cutoff</span><b>{summary.thresholds.min_votes} votes · {(summary.thresholds.min_coverage*100).toFixed(1)}% coverage</b></div></div></section>
+      <div className="evaluation-banner"><div><span className="panel-label">CURRENT RUN · {collectionLabel(summary.dataset)} · SEED {summary.seed}</span><b>{summary.indexed_tracks} indexed tracks · {summary.licensed_real_world_unknown_recordings} licensed unknowns + generated holdout</b><span>{lastRun} · calibration and final excerpts use different positions</span></div><a className="button button-secondary" href={`${API}/api/evaluation/results.csv?dataset=${encodeURIComponent(dataset)}`} download><Download size={15}/> Export CSV</a></div>
+      <div className="stats-grid eval-stats"><StatCard icon={<Check size={17}/>} label="CLEAN ACCURACY" value={percent(clean?.accuracy)}/><StatCard icon={<CircleHelp size={17}/>} label="UNKNOWN FALSE ACCEPTS" value={`${clean?.false_accept_rate === undefined ? '—' : Math.round(clean.false_accept_rate * clean.unknown_count)}/${clean?.unknown_count}`}/><StatCard icon={<Activity size={17}/>} label="MEAN RECOGNITION" value={`${clean?.mean_latency_ms ?? '—'} ms`}/><StatCard icon={<Signal size={17}/>} label="MEAN TOP-1 OFFSET ERROR" value={`${clean?.mean_top1_timestamp_error_seconds?.toFixed(3) ?? '—'} s`}/><StatCard icon={<Signal size={17}/>} label="ALTERNATIVE OFFSET ERROR" value={`${clean?.mean_timestamp_error_seconds?.toFixed(3) ?? '—'} s`}/></div>
+      <div className="eval-grid"><section className="panel eval-panel"><div className="panel-header-line"><div><span className="panel-label">CLEAN MATCHES</span><h2>Final evaluation</h2></div><span className="big-stat">{clean?.known_correct}/{clean?.known_count}</span></div><div className="metric-lines"><div><span>Known excerpts correct</span><b>{percent(clean?.accuracy)}</b></div><div><span>Unknown excerpts rejected</span><b>{clean?.unknown_rejected}/{clean?.unknown_count}</b></div><div><span>Licensed real-world unknowns rejected</span><b>{clean?.unknown_by_group?.['licensed-real-world']?.rejected ?? '—'}/{clean?.unknown_by_group?.['licensed-real-world']?.count ?? '—'}</b></div><div><span>Generated holdout rejected</span><b>{clean?.unknown_by_group?.['generated-holdout']?.rejected ?? '—'}/{clean?.unknown_by_group?.['generated-holdout']?.count ?? '—'}</b></div><div><span>False acceptance rate</span><b>{percent(clean?.false_accept_rate)}</b></div><div><span>Median alternative timestamp error</span><b>{clean?.median_timestamp_error_seconds?.toFixed(3)} s</b></div><div><span>95th percentile alternative error</span><b>{clean?.p95_timestamp_error_seconds?.toFixed(3)} s</b></div><div><span>Calibration cutoff</span><b>{summary.thresholds.min_votes} votes · {(summary.thresholds.min_coverage*100).toFixed(1)}% coverage · {(summary.thresholds.min_margin*100).toFixed(0)}% lead</b></div></div></section>
         <section className="panel eval-panel"><div className="panel-header-line"><div><span className="panel-label">SCORING COMPARISON</span><h2>Why offset voting?</h2></div><span className="small-tag">SAME QUERY SET</span></div><div className="compare-box"><div><span>Hash overlap baseline</span><b>{percent(summary.overlap_baseline.accuracy)}</b><small>{summary.overlap_baseline.correct} / {summary.overlap_baseline.count} IDs</small></div><div className="compare-divider"><ChevronDown size={15}/></div><div className="compare-best"><span>Offset cluster voting</span><b>{percent(summary.time_offset_voting.accuracy)}</b><small>{summary.time_offset_voting.correct} / {summary.time_offset_voting.count} IDs</small></div></div><p className="eval-explain">Overlap counts shared hashes. Offset voting groups matches that agree on where a clip starts in the song.</p></section></div>
       <section className="panel condition-panel"><div className="panel-header-line"><div><span className="panel-label">ONE CONDITION AT A TIME</span><h2>Experiment results</h2></div><span className="seed-label">Deterministic seed · {summary.seed}</span></div><div className="table-wrap"><table><thead><tr><th>Condition</th><th>Queries</th><th>Correct or rejected</th><th>Accuracy</th><th>False accepts</th></tr></thead><tbody>{Object.entries(conditions ?? {}).map(([name,metric]:[string,any])=><tr key={name}><td>{conditionName(name)}</td><td>{metric.count}</td><td>{Math.round(metric.accuracy*metric.count)} / {metric.count}</td><td><span className={`percent-pill ${metric.accuracy>=.9?'good':''}`}>{percent(metric.accuracy)}</span></td><td>{metric.false_accepts}</td></tr>)}</tbody></table></div></section>
       <div className="panel evaluation-note"><CircleHelp size={16}/><span>{summary.warning} The 0 dB experiment adds noise equal in RMS energy to each clean clip. Ambient noise is synthesized, not a field recording. Small sample counts can swing percentages sharply.</span></div>

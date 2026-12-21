@@ -10,13 +10,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from .audio import SAMPLE_RATE, decode_audio
-from .evaluation import RESULT_DIR, run_evaluation
+from .evaluation import V11_DATASETS, V11_RESULT_DIR, run_dataset_evaluation
 from .inspection import inspect_samples
 from .library import (DB_PATH, delete_track, get_track, import_audio, initialize,
                       library_stats, list_tracks, recognize_samples)
 
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
-PUBLIC_TRACK_FIELDS = ("id", "title", "artist", "category", "source_id", "source_url", "source_page",
+PUBLIC_TRACK_FIELDS = ("id", "title", "artist", "category", "collection", "source_id", "source_url", "source_page",
                        "license_name", "license_url", "attribution", "duration_seconds", "fingerprint_count")
 
 
@@ -38,7 +38,7 @@ def create_app(db_path: str | Path = DB_PATH) -> FastAPI:
         initialize(app.state.db_path)
         yield
 
-    app = FastAPI(title="SoundMatch", version="1.0", description="Local music fingerprinting for CS232",
+    app = FastAPI(title="SoundMatch", version="1.1", description="Local music fingerprinting for CS232",
                   lifespan=lifespan)
     app.state.db_path = db_path
     app.add_middleware(
@@ -60,8 +60,8 @@ def create_app(db_path: str | Path = DB_PATH) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/library")
-    def library(search: str = ""):
-        tracks = list_tracks(search, app.state.db_path)
+    def library(search: str = "", collection: str | None = None):
+        tracks = list_tracks(search, app.state.db_path, collection=collection)
         return {"tracks": [public_track(track) for track in tracks], "stats": library_stats(app.state.db_path)}
 
     @app.get("/api/library/stats")
@@ -91,6 +91,7 @@ def create_app(db_path: str | Path = DB_PATH) -> FastAPI:
         license_url: str = Form(""),
         source_page: str = Form(""),
         attribution: str = Form(""),
+        collection: str = Form("local"),
     ):
         if not title.strip() or not artist.strip():
             raise HTTPException(422, "Title and artist are required")
@@ -98,6 +99,7 @@ def create_app(db_path: str | Path = DB_PATH) -> FastAPI:
         try:
             track = import_audio(data, title=title, artist=artist, license_name=license_name,
                                  license_url=license_url, source_page=source_page, attribution=attribution,
+                                 collection=collection,
                                  source_name=file.filename or "upload.audio", db_path=app.state.db_path,
                                  audio_dir=Path(app.state.db_path).parent / "audio")
             return {"track": {**public_track(track), "duplicate": track.get("duplicate", False)}}
@@ -123,9 +125,12 @@ def create_app(db_path: str | Path = DB_PATH) -> FastAPI:
             raise HTTPException(422, str(exc)) from exc
 
     @app.post("/api/sample")
-    def try_sample(track_id: str | None = None):
+    def try_sample(track_id: str | None = None, collection: str | None = None):
         started = perf_counter()
-        tracks = list_tracks(db_path=app.state.db_path)
+        tracks = list_tracks(db_path=app.state.db_path, collection=collection)
+        if not collection and not track_id:
+            licensed = [track for track in tracks if track.get("collection") == "real-world-licensed"]
+            tracks = licensed or tracks
         if not tracks:
             raise HTTPException(409, "Prepare the music library before trying a sample")
         track = next((item for item in tracks if item["id"] == track_id), tracks[0]) if track_id else tracks[0]
@@ -135,7 +140,7 @@ def create_app(db_path: str | Path = DB_PATH) -> FastAPI:
         clip = samples[int(start * SAMPLE_RATE) : int((start + clip_seconds) * SAMPLE_RATE)]
         result = recognize_samples(clip, app.state.db_path)
         result["latency_ms"] = round((perf_counter() - started) * 1000, 1)
-        return {"source_track": {"id": track["id"], "title": track["title"]},
+        return {"source_track": {"id": track["id"], "title": track["title"], "collection": track.get("collection")},
                 "query_start_seconds": start, **public_recognition(result)}
 
     @app.post("/api/inspect")
@@ -164,25 +169,31 @@ def create_app(db_path: str | Path = DB_PATH) -> FastAPI:
         return result
 
     @app.post("/api/evaluation/run")
-    def evaluate():
+    def evaluate(dataset: str = "generated"):
+        if dataset not in V11_DATASETS:
+            raise HTTPException(422, f"Unknown dataset. Choose one of: {', '.join(V11_DATASETS)}")
         try:
-            return run_evaluation(Path(app.state.db_path))
+            return run_dataset_evaluation(Path(app.state.db_path), dataset)
         except FileNotFoundError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/evaluation/results")
-    def evaluation_results():
-        summary = RESULT_DIR / "summary.json"
+    def evaluation_results(dataset: str = "generated"):
+        if dataset not in V11_DATASETS:
+            raise HTTPException(422, f"Unknown dataset. Choose one of: {', '.join(V11_DATASETS)}")
+        summary = V11_RESULT_DIR / f"summary-{dataset}.json"
         if not summary.exists():
             return {"ready": False}
         return {"ready": True, **__import__("json").loads(summary.read_text())}
 
     @app.get("/api/evaluation/results.csv")
-    def evaluation_csv():
-        file = RESULT_DIR / "results.csv"
+    def evaluation_csv(dataset: str = "generated"):
+        if dataset not in V11_DATASETS:
+            raise HTTPException(422, f"Unknown dataset. Choose one of: {', '.join(V11_DATASETS)}")
+        file = V11_RESULT_DIR / f"results-{dataset}.csv"
         if not file.exists():
             raise HTTPException(404, "Run an evaluation before exporting results")
-        return FileResponse(file, media_type="text/csv", filename="soundmatch-benchmark.csv")
+        return FileResponse(file, media_type="text/csv", filename=f"soundmatch-{dataset}-benchmark.csv")
 
     return app
 

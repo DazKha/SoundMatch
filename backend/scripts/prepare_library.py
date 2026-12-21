@@ -34,6 +34,7 @@ def prepare(manifest_path: Path = MANIFEST, limit: int | None = None, db_path: P
                 raise ValueError(f"SHA-256 mismatch for {item['source_id']}: {digest}")
             result = import_audio(
                 cached, title=item["title"], artist=item["artist"], category=item["category"],
+                collection="generated",
                 source_id=item["source_id"], source_url=item["source_url"], source_page=item["source_page"],
                 license_name=item["license_name"], license_url=item["license_url"], attribution=item["attribution"],
                 db_path=db_path,
