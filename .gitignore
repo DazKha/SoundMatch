@@ -1,0 +1,13 @@
+.DS_Store
+.venv/
+venv/
+node_modules/
+frontend/dist/
+backend/data/audio/
+backend/data/*.sqlite3
+backend/data/*.sqlite3-*
+backend/data/*.wav
+backend/data/*.mp3
+backend/data/evaluation/
+__pycache__/
+.pytest_cache/

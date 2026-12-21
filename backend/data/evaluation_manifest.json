@@ -1,0 +1,12 @@
+{
+  "description": "One separately held out CC0 track, never added to the indexed library.",
+  "source_id": "rock_intense_10405",
+  "title": "Rock Intense 10405",
+  "artist": "Keynata Commons",
+  "duration_seconds": 78.0,
+  "source_url": "https://raw.githubusercontent.com/carf-coder/keynata-commons/f4b3d0582c7a1ecb725634383ccd41379d2587a2/release/tracks/rock_intense_10405/rock_intense_10405.mp3",
+  "source_page": "https://github.com/carf-coder/keynata-commons/tree/f4b3d0582c7a1ecb725634383ccd41379d2587a2/release/tracks/rock_intense_10405",
+  "license_name": "CC0 1.0 Universal",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha256": "5125cb58e4dea3565a500be87b6833b0b17660e93e836654b6b223c97047a314"
+}

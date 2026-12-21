@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api import create_app
+from app.library import import_audio
+
+
+def test_api_sample_upload_duplicate_preview_and_delete(tmp_path: Path):
+    source = Path(__file__).resolve().parents[1] / "data" / "audio" / "classical_duo_24005.mp3"
+    if not source.exists():
+        pytest.skip("Run python scripts/prepare_library.py before the API integration test")
+    database = tmp_path / "test.sqlite3"
+    audio_dir = tmp_path / "audio"
+    imported = import_audio(source, title="Test Track", artist="Test Artist", source_id="test-track",
+                            db_path=database, audio_dir=audio_dir)
+    app = create_app(database)
+    with TestClient(app) as client:
+        assert client.get("/api/health").json() == {"ok": True}
+        sample = client.post("/api/sample").json()
+        assert sample["matched"]
+        assert sample["match"]["track"]["id"] == "test-track"
+        inspection = client.get("/api/inspect/test-track", params={"start_seconds": 6})
+        assert inspection.status_code == 200
+        assert inspection.json()["spectrogram"]
+        preview = client.get("/api/tracks/test-track/audio")
+        assert preview.status_code == 200 and preview.content
+        data = source.read_bytes()
+        duplicate = client.post("/api/import", data={"title": "Duplicate", "artist": "Test"},
+                                files={"file": ("duplicate.mp3", data, "audio/mpeg")})
+        assert duplicate.status_code == 200
+        assert duplicate.json()["track"]["duplicate"]
+        deletion = client.delete("/api/tracks/test-track")
+        assert deletion.status_code == 200
+        assert client.get("/api/library").json()["stats"]["track_count"] == 0
+    assert not (audio_dir / "test-track.mp3").exists()
