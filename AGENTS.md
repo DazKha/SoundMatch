@@ -1,8 +1,20 @@
-# SoundMatch engineering notes
+# SoundMatch engineering instructions
 
-- Keep the app local-first: React/Vite, FastAPI, FFmpeg, NumPy/SciPy, and SQLite.
-- Keep generated benchmark tracks, licensed downloads, local imports, SQLite files, and evaluation output under ignored `backend/data/` paths. Commit manifests and scripts only.
-- Preserve existing audio bytes on import. FFmpeg decodes/resamples; do not add a recognition API or a second fingerprint engine.
-- Record collection, source, and license status accurately. A chart entry is not indexed until audio has been decoded and fingerprinted.
-- For changes, use `cd backend && python3 -m pytest -q` and `cd frontend && npm run build`.
-- Do not add authentication, remote workers, model training, or production infrastructure to this course project.
+## Priorities
+
+Correctness > simplicity > usability > visual polish. This is a local university project, not a production platform.
+
+## Rules
+
+- Use the user supplied playlist folder as the only prepared audio source. Do not restore generated, downloaded, or other sample tracks.
+- Keep user audio, SQLite databases, caches, and evaluation output under ignored `backend/data/` paths. Never commit audio or generated databases.
+- The playlist's license status is unverified. Preserve that label in the library and reports; do not claim an open license.
+- Keep the recognition engine independently implemented. Do not call third-party music recognition services.
+- Follow `PLAN.md`; keep the architecture small and readable.
+- Run backend tests and the frontend production build after meaningful changes.
+- Report measured evaluation values honestly. Never fill in guessed results.
+- Do not add authentication, workers, model training, or unrelated product features.
+
+## Definition of done
+
+The playlist reset/import completes without errors or duplicates, recognition and evaluation use only its indexed audio, backend tests pass, the frontend production build succeeds, and the docs state the measured results and limitations.

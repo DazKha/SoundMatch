@@ -128,9 +128,6 @@ def create_app(db_path: str | Path = DB_PATH) -> FastAPI:
     def try_sample(track_id: str | None = None, collection: str | None = None):
         started = perf_counter()
         tracks = list_tracks(db_path=app.state.db_path, collection=collection)
-        if not collection and not track_id:
-            licensed = [track for track in tracks if track.get("collection") == "real-world-licensed"]
-            tracks = licensed or tracks
         if not tracks:
             raise HTTPException(409, "Prepare the music library before trying a sample")
         track = next((item for item in tracks if item["id"] == track_id), tracks[0]) if track_id else tracks[0]
@@ -169,7 +166,7 @@ def create_app(db_path: str | Path = DB_PATH) -> FastAPI:
         return result
 
     @app.post("/api/evaluation/run")
-    def evaluate(dataset: str = "generated"):
+    def evaluate(dataset: str = "playlist"):
         if dataset not in V11_DATASETS:
             raise HTTPException(422, f"Unknown dataset. Choose one of: {', '.join(V11_DATASETS)}")
         try:
@@ -178,7 +175,7 @@ def create_app(db_path: str | Path = DB_PATH) -> FastAPI:
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/evaluation/results")
-    def evaluation_results(dataset: str = "generated"):
+    def evaluation_results(dataset: str = "playlist"):
         if dataset not in V11_DATASETS:
             raise HTTPException(422, f"Unknown dataset. Choose one of: {', '.join(V11_DATASETS)}")
         summary = V11_RESULT_DIR / f"summary-{dataset}.json"
@@ -187,7 +184,7 @@ def create_app(db_path: str | Path = DB_PATH) -> FastAPI:
         return {"ready": True, **__import__("json").loads(summary.read_text())}
 
     @app.get("/api/evaluation/results.csv")
-    def evaluation_csv(dataset: str = "generated"):
+    def evaluation_csv(dataset: str = "playlist"):
         if dataset not in V11_DATASETS:
             raise HTTPException(422, f"Unknown dataset. Choose one of: {', '.join(V11_DATASETS)}")
         file = V11_RESULT_DIR / f"results-{dataset}.csv"

@@ -12,8 +12,8 @@ from app.library import DB_PATH
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Run seeded V1.1 collection benchmarks.")
-    parser.add_argument("--dataset", choices=("generated", "real-world-licensed", "combined", "all"), default="all")
+    parser = argparse.ArgumentParser(description="Run the seeded user-playlist benchmark.")
+    parser.add_argument("--dataset", choices=("playlist", "all"), default="playlist")
     parser.add_argument("--database", type=Path, default=DB_PATH)
     args = parser.parse_args()
     result = (run_v11_benchmarks(args.database) if args.dataset == "all"

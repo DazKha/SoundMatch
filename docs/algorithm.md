@@ -1,97 +1,51 @@
-# How SoundMatch recognizes a song
+# SoundMatch algorithm and defense notes
 
-SoundMatch compares a short recording with fingerprints stored for indexed tracks. A query can start anywhere in a song and may contain microphone noise or compression, so the system looks for small frequency patterns that recur in the same order.
+SoundMatch finds a short recording inside its local SQLite music library. It does not compare waveforms sample by sample and it does not call a remote recognition service.
 
-## Processing the audio
+## Processing steps
 
-### 1. Decode and standardize
+1. **Decode and normalize.** FFmpeg reads the source format, mixes channels to mono, resamples to 11,025 samples per second, removes the DC mean, and scales the peak. The stored MP3 is kept as supplied; decoding is for indexing and matching.
+2. **Build a spectrogram.** SciPy computes a Hann-window short-time Fourier transform with a 2,048-sample window and 256-sample hop. Each frame describes how much energy appears at each frequency.
+3. **Find local peaks.** In the 180–5,000 Hz band, SoundMatch keeps local maxima above a clip-relative floor. It caps the number of peaks in nearby frames so a loud chord does not flood the fingerprint list.
+4. **Pair peaks.** Each anchor peak is paired with up to five later peaks. A target is 0.1–2.0 seconds after its anchor. This makes each landmark describe two frequencies and the elapsed frames between them.
+5. **Make a fingerprint key.** The two frequency-bin numbers and a quantized time difference are packed into an integer. The database stores each integer with the track ID and the anchor's position in that track. The file's SHA-256 prevents importing the same bytes twice.
+6. **Vote for an offset.** For a query, the engine looks up matching fingerprint keys. For each match it subtracts query time from library time. Matches from the right song tend to agree on the same time offset, so votes are grouped in 0.12-second bins. A candidate must meet calibrated vote, query-coverage, and lead-over-runner-up cutoffs to be accepted.
+7. **Estimate the timestamp.** The strongest offset cluster estimates where the recorded excerpt begins in the identified song. Repeated choruses may create multiple plausible offset clusters; the inspector and CSV retain those alternatives.
 
-FFmpeg decodes the uploaded or indexed file, averages it to mono, and resamples it to 11,025 samples per second. The backend replaces non-finite values, removes the mean, and scales the largest absolute sample to 0.95. This gives indexing and recognition a shared sample rate and amplitude convention.
+## Why the method works
 
-### 2. Make a spectrogram
+Compression, microphone response, and room acoustics can change absolute loudness while leaving many strong frequency landmarks recognizable. A matching pair of peaks is more distinctive than one peak alone. The matching offset provides a second check: unrelated songs can share some landmarks, but their matches usually do not line up at one consistent position.
 
-The short-time Fourier transform (STFT) measures frequency energy in overlapping windows. SoundMatch uses a 2,048-sample Hann window and moves it forward by 256 samples at a time. At 11,025 Hz, each step is about 23.2 ms. The output is a matrix: columns are time frames and rows are frequency bins.
+The current constants are intentionally small and readable: FFT size 2,048, hop size 256, peak band 180–5,000 Hz, and a 0.12-second offset bin. They are implementation choices for this class project, not universal best settings.
 
-The spectrogram is calculated with SciPy. The Signal Inspector displays this calculated output, rather than an illustration.
+## Evaluation method
 
-### 3. Find local peaks
+The only prepared audio is the 33-track user playlist. For unknown-song rejection, ten playlist tracks are selected deterministically and removed from a temporary evaluation copy of the index. The remaining 23 tracks are known songs. The deployed application still indexes all 33.
 
-The peak detector searches between 180 Hz and 5,000 Hz. It converts magnitudes to decibels and keeps local maxima in a 9-bin-by-3-frame neighborhood if they are at least 7 dB above the 65th percentile of the clip's magnitudes. It then keeps at most six peaks for each three-frame time bucket.
+Threshold calibration uses two 5-second excerpts per indexed song and four separated 5-second excerpts per held-out song. The final clean queries use different seeded positions. Calibration selects vote, coverage, and margin cutoffs on balanced known/unknown accuracy; the final queries are not used to choose cutoffs.
 
-A peak is a strong point in the spectrogram. The retained peaks form a sparse constellation map, which is easier to store and match than every spectrogram cell.
+The benchmark evaluates 2, 3, 5, and 10-second excerpts, MP3 encoding at 32/64/128 kbps, and additive Gaussian noise at 0/10/20 dB SNR. Noise and re-encoding are reproducible transformations of the supplied playlist clips, not room recordings. It also compares unique-hash overlap with the top time-offset-vote candidate on the same known query set. Both values are top-1 song selection before the rejection cutoff.
 
-### 4. Pair peaks into fingerprints
+The UI and CSV report the 23-track split's clean accuracy and unknown false-accept rate, plus a separate known-song score against the full 33-track application index. Recognition latency covers fingerprinting and SQLite matching of already-decoded samples; it excludes file decoding and browser upload time. Index size is the actual SQLite file size after the evaluation copy is vacuumed. Both winning-offset error and nearest-supported-alternative error are reported: a repeated chorus can make the strongest offset land on a different repetition even when the right song is found.
 
-For each peak called an anchor, the engine looks for later target peaks between 0.10 and 2.0 seconds away. It takes at most five targets, choosing them from separate short time windows so a dense chord does not dominate. A fingerprint records the two frequency bins and the time difference between the peaks.
+## Measured results
 
-The values are packed into a deterministic integer:
-
-```text
-key = (anchor_frequency_bin << 16)
-    | (target_frequency_bin << 6)
-    | min(63, round(delta_frames / 2))
-```
-
-Frequency bins and relative timing are more stable than raw audio samples under changes in volume and encoding. The bin pair and time gap make a more specific pattern than a single peak. SoundMatch implements this pairing and key generation itself; FFmpeg, NumPy, and SciPy handle decoding and standard signal operations.
-
-### 5. Build the SQLite index
-
-For each indexed track, SQLite stores each fingerprint key, its track ID, and the anchor's time in the full track. Hash and track indexes support lookup and library operations. Track rows also keep metadata, collection, source and license details, duration, audio path, SHA-256, and fingerprint count.
-
-A repeated import of the same bytes is detected by SHA-256 before another track or set of fingerprint rows is written. Audio, the database, and generated evaluation files are kept outside Git.
-
-### 6. Match a query and estimate the timestamp
-
-The query goes through the same processing and fingerprint steps. For each query key found in SQLite, SoundMatch compares the stored anchor time with the query-relative anchor time:
-
-```text
-candidate song position = stored anchor time - query anchor time
-```
-
-If several matching fingerprints produce similar positions, they vote for one time offset. Positions are first grouped into 120 ms bins, then neighboring bins within three bins are merged. The winning cluster supplies the candidate track, vote count, and median offset. Strong alternative clusters are kept because repeated choruses or phrases can match at multiple places.
-
-Coverage is the winning cluster's vote count divided by the number of query fingerprints, capped at 1. The top candidate is returned only if it meets the minimum votes, minimum coverage, and minimum lead over the runner-up. The lead is `(top votes - runner-up votes) / top votes`. Otherwise the query is rejected as unknown or inconclusive.
-
-Thresholds are calibrated independently for each collection from fixed-seed known and unknown excerpts. Calibration excerpts and final benchmark excerpts use separated positions. The final combined-library fallback thresholds are 128 votes, 6% coverage, and a 60% lead. The generated-only thresholds are 96, 8%, and 25%; the licensed-only thresholds are 96, 6%, and 60%. A threshold file produced by the latest evaluation run is used by the running app; the source constants provide the combined fallback when no file exists.
-
-## Evaluation results and their limits
-
-The V1.1 final clean set uses one five-second query for each indexed track and 11 unknown queries: 10 separate licensed recordings and one generated holdout. The combined index contains 70 tracks: 50 generated benchmark tracks and 20 licensed Kevin MacLeod tracks. The other 10 licensed recordings are not in the index and act as unknowns.
-
-| Index | Correct known IDs | Licensed unknowns rejected | Generated unknown rejected | Mean recognition time* |
-| --- | ---: | ---: | ---: | ---: |
-| Generated, 50 tracks | 42/50 (84%) | 10/10 | 1/1 | 76.3 ms |
-| Licensed, 20 tracks | 17/20 (85%) | 9/10 | 1/1 | 64.0 ms |
-| Combined, 70 tracks | 51/70 (72.9%) | 9/10 | 1/1 | 110.7 ms |
-
-\*Recognition time is measured after audio has been decoded and excludes FFmpeg file decoding. The combined index's 9/10 licensed unknown rejection is a 10% false-accept rate on this small set. *Oppressive Gloom* was accepted as *At Rest*. The result meets the 90% unknown-rejection target for this sample but misses the 90% clean known-ID target.
-
-Reviewing the final combined query CSV shows that all 19 missed known queries were rejected as unknown rather than assigned a wrong known track. This is consistent with the conservative rejection cutoff: on the combined known set, the matcher prefers an unknown result over returning a low-confidence song. The separate false accept is the unknown *Oppressive Gloom* query, which passed the cutoff as *At Rest*.
-
-On the same known queries, counting shared hashes without time-offset voting selected the correct track for 40/70 queries. Time-offset voting selected 51/70. For correctly identified combined queries, the top offset error had a 0.150 s mean and 0.005 s median. If the nearest strong alternative offset is allowed for repeated sections, error was 0.005 s median and 0.013 s at the 95th percentile.
-
-The evaluation also varies query duration, MP3 bitrate, and deterministic Gaussian noise, and writes one row per query to CSV. For the combined index, correct known IDs were 24/70 at two seconds, 37/70 at three seconds, and 44/70 at ten seconds; the five-second final result was 51/70. At 0 dB signal-to-noise ratio, only 2/70 known queries were identified. Noise and compression are synthesized conditions, not recordings captured in different rooms.
-
-This is a small, narrow sample. The licensed collection has one artist, the chart manifest has no authorized commercial audio, and ten unknown tracks are too few to estimate real-world false-accept performance reliably. A 90% validation target is an engineering goal, not a claim based on these results.
+Results are generated locally by `python3 backend/scripts/evaluate_v1_1.py --dataset playlist` and saved in ignored `backend/data/evaluation/summary-playlist.json` and `results-playlist.csv`. The latest run's exact values are summarized in the root README. These values apply only to the fixed split and playlist; they are not evidence of accuracy on a broad music catalog.
 
 ## Questions for a project defense
 
-**Why convert stereo to mono?** The task is to identify the song, not its stereo placement. Averaging channels cuts the processing size while retaining the main music content.
+**Why use a spectrogram?** A waveform gives amplitude over time. The spectrogram makes frequency changes visible in each short frame, which is a useful representation for music landmarks.
 
-**Why resample every file?** A fixed sample rate gives all frequency bins the same meaning and keeps the index and query processing consistent.
+**What does the hop size control?** It sets the time step between adjacent STFT frames. Here, 256 samples at 11,025 Hz is about 23 ms. A smaller hop gives denser timing at a higher processing and storage cost.
 
-**Why use an STFT instead of one FFT for the whole song?** A single FFT loses the order of sounds. The STFT shows how frequency energy changes over time.
+**Why pair two peaks?** One peak may occur in many songs. Two frequencies plus their relative timing make a more selective landmark while remaining fairly stable after audio is recorded through a microphone.
 
-**Why keep peaks instead of all spectrogram values?** Peaks form a compact description and are less sensitive to overall loudness than raw waveform samples.
+**Why vote on time offsets?** A true excerpt match should put many landmark pairs at nearly the same location in the indexed track. Random shared frequencies usually produce scattered offsets.
 
-**Why pair an anchor with a later peak?** The frequency pair and time gap describe a pattern. The relative timing still works when a recording begins partway through a song.
+**How does the system reject an unknown song?** It rejects a query when the leading candidate has too few votes, too little coverage, or too small a lead over the runner-up. The thresholds are calibrated on separate excerpts from the playlist split.
 
-**Why vote for a time offset?** Unrelated hash matches usually imply scattered offsets. A real excerpt tends to produce many matches that agree on one song position.
+**What does the timestamp mean?** It is the estimated start position of the clip within the identified audio file, based on the strongest cluster of reference-time minus query-time votes.
 
-**How does unknown rejection work?** The top track needs enough votes, enough coverage of the query fingerprints, and a clear lead over the runner-up. Thresholds are selected using separate calibration excerpts.
+**Why can repeated music give more than one timestamp?** A repeated chorus can contain nearly identical fingerprints at two different positions. SoundMatch keeps strong alternate offset clusters and reports ambiguity rather than claiming every offset is unique.
 
-**Why can a timestamp be ambiguous?** Songs repeat sections. Two different positions may contain the same pattern, so the application can expose multiple strong offset clusters.
-
-**Why is recognition worse in noise?** Noise can create new peaks or cover the song's peaks. The 0 dB test leaves the song and noise at equal RMS levels and only 2/70 combined known queries passed.
-
-**What is the main limitation?** The measured library is small and not diverse. It contains no authorized recordings from the 50 chart entries, so these numbers do not establish performance on a commercial catalog.
+**What are the main limitations?** The supplied set has only 33 recordings, its licensing was not verified by the application, and all unknown examples come from the same playlist. Clean known accuracy is below the project target in this run. Results should not be generalized to commercial-catalog scale or real speaker/microphone conditions.

@@ -4,40 +4,38 @@ import json
 from pathlib import Path
 
 import scripts.import_directory as importer
-from scripts.import_directory import chart_match, metadata, normalize
-
-MANIFEST = Path(__file__).resolve().parents[1] / "data" / "real_world" / "chart_manifest.json"
+from scripts.import_directory import metadata
 
 
-def test_filename_fallback_extracts_artist_and_title():
-    parsed = metadata(Path("Beyoncé - Halo (2008).mp3"))
-    assert parsed["artist"] == "Beyoncé"
-    assert parsed["title"] == "Halo"
-    assert normalize(parsed["artist"]) == "beyonce"
+def test_playlist_filename_fallback_removes_rank_and_official_video_suffix():
+    parsed = metadata(Path("01 - Ed Sheeran - Shape of You (Official Music Video).mp3"))
+    assert parsed["artist"] == "Ed Sheeran"
+    assert parsed["title"] == "Shape of You"
 
 
-def test_chart_import_matches_normalized_title_and_artist():
-    songs = json.loads(MANIFEST.read_text(encoding="utf-8"))["songs"]
-    match = chart_match({"title": "All I Want for Christmas Is You", "artist": "Mariah Carey"}, songs)
-    assert match is not None
-    assert match["chart_id"] == "us-hot100-20261219-01"
+def test_playlist_filename_fallback_supports_full_width_separator_and_punctuation():
+    parsed = metadata(Path("09 - Passenger ｜ Let Her Go (Official Video).mp3"))
+    assert parsed["artist"] == "Passenger"
+    assert parsed["title"] == "Let Her Go"
+    parsed = metadata(Path("12 - Justin Bieber - What Do You Mean？.mp3"))
+    assert parsed["title"] == "What Do You Mean?"
 
 
-def test_chart_import_leaves_unmatched_local_track_out_of_popular_collection():
-    songs = json.loads(MANIFEST.read_text(encoding="utf-8"))["songs"]
-    assert chart_match({"title": "Definitely Not a Chart Song", "artist": "Unknown artist"}, songs) is None
+def test_playlist_filename_fallback_keeps_featured_artist_and_removes_source_suffix():
+    parsed = metadata(Path("13 - Wiz Khalifa - See You Again ft. Charlie Puth [Official Video] Furious 7 Soundtrack.mp3"))
+    assert parsed["artist"] == "Wiz Khalifa"
+    assert parsed["title"] == "See You Again ft. Charlie Puth"
 
 
-def test_failed_chart_audio_import_remains_reported_as_missing(tmp_path: Path, monkeypatch):
-    audio = tmp_path / "All I Want for Christmas Is You - Mariah Carey.mp3"
+def test_import_errors_are_written_to_a_report(tmp_path: Path, monkeypatch):
+    audio = tmp_path / "Beyoncé - Halo.mp3"
     audio.write_bytes(b"not decodable")
     monkeypatch.setattr(importer, "REPORT_DIR", tmp_path / "reports")
-    monkeypatch.setattr(importer, "metadata", lambda _path: {
-        "title": "All I Want for Christmas Is You", "artist": "Mariah Carey", "album": "", "date": "", "year": ""
-    })
     monkeypatch.setattr(importer, "import_audio", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("bad audio")))
 
-    report = importer.import_directory(tmp_path, "popular", tmp_path / "test.sqlite3")
+    report = importer.import_directory(tmp_path, tmp_path / "test.sqlite3")
 
     assert report["errors"][0]["error"] == "bad audio"
-    assert report["missing_chart_tracks"][0]["chart_id"] == "us-hot100-20261219-01"
+    stored = json.loads(Path(report["report_path"]).read_text(encoding="utf-8"))
+    assert stored["supported_files_scanned"] == 1
+    assert stored["collection"] == "local"

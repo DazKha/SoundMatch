@@ -6,13 +6,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api import create_app
-from app.library import import_audio
+from app.library import DB_PATH, import_audio, list_tracks
 
 
 def test_api_sample_upload_duplicate_preview_and_delete(tmp_path: Path):
-    source = Path(__file__).resolve().parents[1] / "data" / "audio" / "classical_duo_24005.mp3"
-    if not source.exists():
-        pytest.skip("Run python scripts/prepare_library.py before the API integration test")
+    tracks = list_tracks(db_path=DB_PATH, collection="local")
+    if not tracks:
+        pytest.skip("Prepare the local playlist before the audio-backed API integration test")
+    source = Path(tracks[0]["audio_path"])
     database = tmp_path / "test.sqlite3"
     audio_dir = tmp_path / "audio"
     imported = import_audio(source, title="Test Track", artist="Test Artist", source_id="test-track",

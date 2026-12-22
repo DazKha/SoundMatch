@@ -17,11 +17,10 @@ DATA_DIR = ROOT / "data"
 AUDIO_DIR = DATA_DIR / "audio"
 DB_PATH = DATA_DIR / "soundmatch.sqlite3"
 OFFSET_BIN_SECONDS = 0.12
-# Fallback from the seeded V1.1 combined-library calibration; the generated
-# thresholds file may override these values after a benchmark run.
-MIN_MATCH_VOTES = 128
-MIN_COVERAGE = 0.06
-MIN_MARGIN = 0.60
+# Fallback from the last measured user-playlist calibration.
+MIN_MATCH_VOTES = 64
+MIN_COVERAGE = 0.08
+MIN_MARGIN = 0.50
 
 
 def active_thresholds() -> dict[str, float]:
@@ -52,7 +51,7 @@ def initialize(path: str | Path = DB_PATH) -> None:
             title TEXT NOT NULL,
             artist TEXT NOT NULL,
             category TEXT NOT NULL DEFAULT '',
-            collection TEXT NOT NULL DEFAULT 'generated',
+            collection TEXT NOT NULL DEFAULT 'local',
             source_id TEXT,
             source_url TEXT NOT NULL DEFAULT '',
             source_page TEXT NOT NULL DEFAULT '',
@@ -76,7 +75,7 @@ def initialize(path: str | Path = DB_PATH) -> None:
         """)
         columns = {row[1] for row in db.execute("PRAGMA table_info(tracks)")}
         if "collection" not in columns:
-            db.execute("ALTER TABLE tracks ADD COLUMN collection TEXT NOT NULL DEFAULT 'generated'")
+            db.execute("ALTER TABLE tracks ADD COLUMN collection TEXT NOT NULL DEFAULT 'local'")
         db.execute("CREATE INDEX IF NOT EXISTS tracks_by_collection ON tracks(collection)")
 
 
