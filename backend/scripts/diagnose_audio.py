@@ -77,6 +77,7 @@ def diagnose(path: Path, database: Path, start_seconds: float = 0.0,
             "offset_clusters": [
                 {
                     "offset_seconds": cluster["offset_seconds"],
+                    "span_seconds": cluster["span_seconds"],
                     "votes": cluster["votes"],
                     "distinct_query_fingerprints": cluster["distinct_query_fingerprints"],
                 }

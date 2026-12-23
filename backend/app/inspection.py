@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from time import perf_counter
+
 import numpy as np
 
 from .audio import SAMPLE_RATE, waveform_envelope
@@ -8,6 +10,7 @@ from .library import match_fingerprints
 
 
 def inspect_samples(samples: np.ndarray, db_path) -> dict:
+    started = perf_counter()
     fingerprints, details = make_fingerprints(samples)
     frequencies = details["frequencies"]
     times = details["times"]
@@ -21,6 +24,8 @@ def inspect_samples(samples: np.ndarray, db_path) -> dict:
     image = np.round(db[::row_step, ::col_step] * 255).astype(np.uint8)
     peaks = details["peaks"]
     match = match_fingerprints(fingerprints, db_path)
+    match["latency_ms"] = round((perf_counter() - started) * 1000, 1)
+    match["fingerprint_count"] = len(fingerprints)
     top_histogram = []
     if match.get("candidates"):
         top_histogram = match["candidates"][0]["offset_histogram"]

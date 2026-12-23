@@ -131,3 +131,34 @@ def test_fingerprints_are_deterministic_for_unaligned_window():
     assert [f.key for f in first] == [f.key for f in second]
     assert len(first) > 50
     assert FFT_SIZE == 2048
+
+
+def test_offset_voting_cannot_chain_separated_matches(tmp_path: Path):
+    database = tmp_path / "bounded-window.sqlite3"
+    initialize(database)
+    query = [Fingerprint(100 + index, float(index), 0, 0, 0) for index in range(6)]
+    with connect(database) as db:
+        for track_id in ("chain", "aligned"):
+            db.execute(
+                "INSERT INTO tracks(id,title,artist,audio_path,audio_sha256,duration_seconds) "
+                "VALUES(?,?,?,?,?,?)",
+                (track_id, track_id, "test", "missing-audio", track_id, 20),
+            )
+        scattered = [(fp.key, "chain", fp.time_seconds + index * 0.24)
+                     for index, fp in enumerate(query)]
+        aligned = [(fp.key, "aligned", fp.time_seconds + offset)
+                   for fp, offset in zip(query, (8.0, 8.023))]
+        db.executemany(
+            "INSERT INTO fingerprints(fingerprint_hash,track_id,anchor_time) VALUES(?,?,?)",
+            scattered + aligned + [aligned[0]] * 3,
+        )
+
+    result = match_fingerprints(query, database, min_votes=0, min_coverage=0, min_margin=0)
+
+    aligned_candidate, scattered_candidate = result["candidates"]
+    assert aligned_candidate["track"]["id"] == "aligned"
+    assert aligned_candidate["votes"] == 5
+    assert aligned_candidate["distinct_query_fingerprints"] == 2
+    assert aligned_candidate["offset_histogram"][0]["span_seconds"] == pytest.approx(0.023)
+    assert scattered_candidate["distinct_query_fingerprints"] == 1
+    assert len(scattered_candidate["offset_histogram"]) == 6

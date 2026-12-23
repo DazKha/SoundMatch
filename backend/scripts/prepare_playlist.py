@@ -7,14 +7,14 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.evaluation import RESULT_DIR
 from app.library import DB_PATH, library_stats
 from scripts.import_directory import import_directory
 
 
 def reset_project_data(database: Path, source: Path) -> None:
     data_dir = Path(__file__).resolve().parents[1] / "data"
-    audio_dir = database.parent / "audio"
+    target_dir = database.parent
+    audio_dir = target_dir / "audio"
     source = source.resolve()
     for protected in (data_dir.resolve(), audio_dir.resolve()):
         if source == protected or protected in source.parents or source in protected.parents:
@@ -23,15 +23,20 @@ def reset_project_data(database: Path, source: Path) -> None:
     shutil.rmtree(audio_dir, ignore_errors=True)
     for suffix in ("", "-wal", "-shm"):
         Path(f"{database}{suffix}").unlink(missing_ok=True)
-    shutil.rmtree(RESULT_DIR, ignore_errors=True)
-    shutil.rmtree(data_dir / "import_reports", ignore_errors=True)
+    # Evaluation may also contain original browser microphone recordings.
+    evaluation_dir = target_dir / "evaluation"
+    for pattern in ("summary-*.json", "results-*.csv", "scores-*.csv", "thresholds*.json"):
+        for artifact in evaluation_dir.glob(pattern):
+            if artifact.is_file():
+                artifact.unlink()
+    shutil.rmtree(target_dir / "import_reports", ignore_errors=True)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Replace local SoundMatch data with one supplied playlist folder.")
     parser.add_argument("--directory", type=Path, required=True, help="Folder containing the source audio files")
     parser.add_argument("--database", type=Path, default=DB_PATH)
-    parser.add_argument("--reset", action="store_true", help="Delete old project audio, DB, and evaluation output first")
+    parser.add_argument("--reset", action="store_true", help="Delete old indexed audio, DB, and generated evaluation summaries first")
     args = parser.parse_args()
     source = args.directory.expanduser().resolve()
     if not source.is_dir():

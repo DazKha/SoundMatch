@@ -5,14 +5,16 @@ import csv
 import hashlib
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.audio import SAMPLE_RATE, decode_audio
 from app.evaluation import _clip, _separated_starts, _start
 from app.fingerprint import make_fingerprints
-from app.library import DB_PATH, DATA_DIR, active_thresholds, list_tracks, match_fingerprints
+from app.library import DB_PATH, DATA_DIR, MATCHER_VERSION, active_thresholds, list_tracks, match_fingerprints
 
 RESULT_DIR = DATA_DIR / "evaluation"
 QUERY_SECONDS = 12.0
@@ -94,6 +96,7 @@ def _known_items(database: Path, *, seed: int) -> tuple[list[dict], list[dict]]:
 def _evidence(items: list[dict], database: Path) -> list[dict]:
     results = []
     for item in items:
+        started = perf_counter()
         fingerprints, _ = make_fingerprints(item["samples"])
         result = match_fingerprints(fingerprints, database, min_votes=0,
                                     min_coverage=0, min_margin=0)
@@ -110,6 +113,8 @@ def _evidence(items: list[dict], database: Path) -> list[dict]:
             "votes": top["votes"] if top else 0,
             "distinct_query_fingerprints": top["distinct_query_fingerprints"] if top else 0,
             "query_fingerprints": len(fingerprints),
+            "offset_seconds": top["offset_seconds"] if top else None,
+            "latency_ms": round((perf_counter() - started) * 1000, 1),
             "coverage": top["coverage"] if top else 0.0,
             "vote_coverage": top["vote_coverage"] if top else 0.0,
             "margin": result.get("margin", 0.0),
@@ -118,7 +123,7 @@ def _evidence(items: list[dict], database: Path) -> list[dict]:
     return results
 
 
-def _score(rows: list[dict], thresholds: dict, *, coverage_field: str) -> dict:
+def _score(rows: Sequence[dict], thresholds: dict, *, coverage_field: str) -> dict:
     known = [row for row in rows if row["target"] is not None]
     unknown = [row for row in rows if row["target"] is None]
     top1 = sum(row["top_id"] == row["target"] for row in known)
@@ -149,49 +154,40 @@ def _score(rows: list[dict], thresholds: dict, *, coverage_field: str) -> dict:
     }
 
 
-def _tune(rows: list[dict]) -> dict:
+def _tune(rows: list[dict], microphone_rows: tuple[dict, ...] = ()) -> dict:
     best = None
     unknown_count = sum(row["target"] is None for row in rows)
     max_unknown_false_accepts = max(1, int(unknown_count * 0.05))
-    for votes in (32, 48, 64, 96, 128, 160, 192, 256, 384, 512):
-        for coverage_percent in range(2, 31):
+    for votes in (16, 24, 32, 48, 64, 96, 128, 160, 192, 256, 384, 512):
+        for coverage_percent in range(1, 31):
             coverage = coverage_percent / 100
-            for margin_percent in range(30, 71):
+            for margin_percent in range(10, 81):
                 margin = margin_percent / 100
                 candidate = {"min_votes": votes, "min_coverage": coverage,
                              "min_margin": margin}
                 score = _score(rows, candidate, coverage_field="coverage")
+                mic = _score(microphone_rows, candidate, coverage_field="coverage")
                 if (score["unknown_false_accepts"] > max_unknown_false_accepts
-                        or score["known_wrong_accepted"] > 1):
+                        or score["known_wrong_accepted"] or mic["known_wrong_accepted"]):
                     continue
-                key = (score["known_correct_accepted"], -score["unknown_false_accepts"],
-                       -score["known_wrong_accepted"], -votes, -coverage, -margin)
+                key = (mic["known_correct_accepted"], score["known_correct_accepted"],
+                       -score["unknown_false_accepts"], -votes, -coverage, -margin)
                 if best is None or key > best[0]:
                     best = (key, {**candidate, **score,
                                   "calibration_known": score["known_count"],
                                   "calibration_unknown": score["unknown_count"],
-                                  "selection_policy": ("Maximize correct known accepts with at most 5% "
-                                                       "calibration unknown false accepts (minimum allowance "
-                                                       "one query) and at most one wrong known accept")})
+                                  "development_microphone": mic,
+                                  "selection_policy": ("Prioritize correct microphone accepts, then clean accepts, "
+                                                       "with zero wrong known accepts and at most 5% "
+                                                       "calibration unknown false accepts (minimum allowance one query)")})
     if best is None:
         raise ValueError("No threshold met the calibration limits for unknown and wrong-known accepts")
     return best[1]
 
 
-def _configured_coverage_field() -> str:
-    path = RESULT_DIR / "thresholds.json"
-    if path.exists():
-        try:
-            settings = json.loads(path.read_text(encoding="utf-8"))
-            if settings.get("coverage_mode") == "distinct_query_fingerprints":
-                return "coverage"
-        except (OSError, ValueError, TypeError):
-            pass
-    return "vote_coverage"
-
-
 def calibrate(database: Path, calibration_paths: list[Path], final_paths: list[Path],
-              seed: int = 529232) -> dict:
+              seed: int = 529232, *, output_dir: Path = RESULT_DIR,
+              microphone: tuple[tuple[Path, str], ...] = ()) -> dict:
     calibration_paths = _paths(calibration_paths, "calibration unknown")
     final_paths = _paths(final_paths, "final unknown test")
     calibration_digests = {hashlib.sha256(path.read_bytes()).hexdigest() for path in calibration_paths}
@@ -204,12 +200,21 @@ def calibrate(database: Path, calibration_paths: list[Path], final_paths: list[P
             raise ValueError(f"Unknown query file is also present in the app index: {path}")
 
     before_thresholds = active_thresholds()
-    before_coverage_field = _configured_coverage_field()
+    before_coverage_field = "coverage"
     known_calibration, known_final = _known_items(database, seed=seed)
     unknown_calibration = _unknown_items(calibration_paths, clips_per_file=4,
                                          seed=seed + 50_000, group="unknown-calibration")
     calibration_rows = _evidence(known_calibration + unknown_calibration, database)
-    tuned = _tune(calibration_rows)
+    tracks_by_title = {track["title"]: track for track in list_tracks(db_path=database)}
+    microphone_items = [
+        {"samples": decode_audio(path), "target": tracks_by_title[title]["id"],
+         "target_title": title, "recording": path.name, "start_seconds": None,
+         "group": "microphone-development", "clip_index": 0}
+        for path, title in microphone
+    ]
+    microphone_rows = _evidence(microphone_items, database)
+    tuned = _tune(calibration_rows, tuple(microphone_rows))
+    tuned["matcher_version"] = MATCHER_VERSION
     tuned["coverage_mode"] = "distinct_query_fingerprints"
 
     # Build and score held-out final queries only after threshold selection.
@@ -220,17 +225,17 @@ def calibrate(database: Path, calibration_paths: list[Path], final_paths: list[P
     after_thresholds = {key: tuned[key] for key in ("min_votes", "min_coverage", "min_margin")}
     after = _score(final_rows, after_thresholds, coverage_field="coverage")
 
-    RESULT_DIR.mkdir(parents=True, exist_ok=True)
-    scores_path = RESULT_DIR / "scores-full-index.csv"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    scores_path = output_dir / "scores-full-index.csv"
     score_fields = ["phase", "group", "recording", "start_seconds", "clip_index",
                     "target", "target_title", "top_title", "top_id", "top_id_correct",
                     "votes", "runner_up_votes",
                     "distinct_query_fingerprints", "query_fingerprints", "coverage",
-                    "vote_coverage", "margin"]
+                    "vote_coverage", "margin", "offset_seconds", "latency_ms"]
     with scores_path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=score_fields)
         writer.writeheader()
-        for phase, rows in (("calibration", calibration_rows), ("final", final_rows)):
+        for phase, rows in (("calibration", calibration_rows + microphone_rows), ("final", final_rows)):
             for row in rows:
                 writer.writerow({"phase": phase, **row,
                                  "top_id_correct": row["target"] is not None
@@ -263,11 +268,12 @@ def calibrate(database: Path, calibration_paths: list[Path], final_paths: list[P
         "scores_csv_file": str(scores_path),
         "calibration_rows": calibration_rows,
         "final_rows": final_rows,
+        "development_microphone_rows": microphone_rows,
         "note": "Unknown recordings are query-only local files. They were not imported into the app index.",
     }
-    (RESULT_DIR / "summary-full-index.json").write_text(
+    (output_dir / "summary-full-index.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    (RESULT_DIR / "thresholds.json").write_text(
+    (output_dir / "thresholds.json").write_text(
         json.dumps(tuned, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return summary
 
@@ -279,9 +285,15 @@ def main() -> None:
     parser.add_argument("--database", type=Path, default=DB_PATH)
     parser.add_argument("--calibration-unknown-file", type=Path, action="append", required=True)
     parser.add_argument("--final-unknown-file", type=Path, action="append", required=True)
+    parser.add_argument("--output-dir", type=Path, default=RESULT_DIR,
+                        help="Use a separate directory to keep calibration thresholds out of the running app")
+    parser.add_argument("--development-mic", nargs=2, action="append", default=[],
+                        metavar=("FILE", "TRACK_TITLE"))
     args = parser.parse_args()
     print(json.dumps(calibrate(args.database, args.calibration_unknown_file,
-                               args.final_unknown_file), indent=2, ensure_ascii=False))
+                               args.final_unknown_file, output_dir=args.output_dir,
+                               microphone=tuple((Path(path), title) for path, title in args.development_mic)),
+                     indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import time
 import uuid
@@ -16,11 +17,14 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
 AUDIO_DIR = DATA_DIR / "audio"
 DB_PATH = DATA_DIR / "soundmatch.sqlite3"
-OFFSET_BIN_SECONDS = 0.12
+OFFSET_WINDOW_SECONDS = 0.04
+FINGERPRINT_VERSION = 2
+MATCHER_VERSION = "offset-40ms-strong-peaks-v2"
 # Measured on the 33-track index with 12-second held-out queries.
-MIN_MATCH_VOTES = 32
-MIN_COVERAGE = 0.05
-MIN_MARGIN = 0.59
+MIN_INDEX_FINGERPRINTS = 32
+MIN_MATCH_VOTES = 16
+MIN_COVERAGE = 0.01
+MIN_MARGIN = 0.10
 
 
 def active_thresholds() -> dict[str, float]:
@@ -28,8 +32,9 @@ def active_thresholds() -> dict[str, float]:
     if path.exists():
         try:
             value = json.loads(path.read_text())
-            return {"min_votes": int(value["min_votes"]), "min_coverage": float(value["min_coverage"]),
-                    "min_margin": float(value.get("min_margin", MIN_MARGIN))}
+            if isinstance(value, dict) and value.get("matcher_version") == MATCHER_VERSION:
+                return {"min_votes": int(value["min_votes"]), "min_coverage": float(value["min_coverage"]),
+                        "min_margin": float(value["min_margin"])}
         except (OSError, ValueError, KeyError, TypeError):
             pass
     return {"min_votes": MIN_MATCH_VOTES, "min_coverage": MIN_COVERAGE, "min_margin": MIN_MARGIN}
@@ -78,6 +83,16 @@ def initialize(path: str | Path = DB_PATH) -> None:
             db.execute("ALTER TABLE tracks ADD COLUMN collection TEXT NOT NULL DEFAULT 'local'")
         db.execute("CREATE INDEX IF NOT EXISTS tracks_by_collection ON tracks(collection)")
 
+        if db.execute("PRAGMA user_version").fetchone()[0] == 0 and not db.execute(
+            "SELECT 1 FROM tracks LIMIT 1"
+        ).fetchone():
+            db.execute(f"PRAGMA user_version={FINGERPRINT_VERSION}")
+
+
+def _require_current_index(db: sqlite3.Connection) -> None:
+    if db.execute("PRAGMA user_version").fetchone()[0] != FINGERPRINT_VERSION:
+        raise ValueError("Rebuild the fingerprint index with backend/scripts/rebuild_fingerprints.py")
+
 
 def _insert_fingerprints(db: sqlite3.Connection, track_id: str, fingerprints: list[Fingerprint]) -> None:
     db.executemany(
@@ -109,7 +124,7 @@ def import_audio(
     if not 2.0 <= duration <= 900.0:
         raise ValueError("Audio must be between 2 seconds and 15 minutes")
     fingerprints, _ = make_fingerprints(samples)
-    if len(fingerprints) < MIN_MATCH_VOTES:
+    if len(fingerprints) < MIN_INDEX_FINGERPRINTS:
         raise ValueError("Audio did not contain enough distinct sound peaks to index")
     if isinstance(source, bytes):
         raw = source
@@ -118,6 +133,7 @@ def import_audio(
     digest = hashlib.sha256(raw).hexdigest()
 
     with connect(db_path) as db:
+        _require_current_index(db)
         duplicate = db.execute("SELECT * FROM tracks WHERE audio_sha256=?", (digest,)).fetchone()
         if duplicate:
             return {**dict(duplicate), "duplicate": True}
@@ -197,6 +213,40 @@ def library_stats(db_path: str | Path = DB_PATH) -> dict[str, Any]:
             "audio_bytes": audio_bytes, "index_bytes": index_bytes, "collections": collection_stats}
 
 
+def offset_clusters(pairs: list[tuple[float, int]]) -> list[dict]:
+    """Rank bounded offset windows by the number of distinct query instances."""
+    pairs.sort()
+    counts: Counter[int] = Counter()
+    windows = []
+    end = 0
+    for start, (offset, query_index) in enumerate(pairs):
+        while end < len(pairs) and pairs[end][0] - offset <= OFFSET_WINDOW_SECONDS + 1e-9:
+            counts[pairs[end][1]] += 1
+            end += 1
+        # Only inspect the first vote at each left edge.
+        if start == 0 or offset - pairs[start - 1][0] > 1e-9:
+            median = (pairs[(start + end - 1) // 2][0] + pairs[(start + end) // 2][0]) / 2
+            windows.append((len(counts), end - start, median, pairs[end - 1][0] - offset))
+        counts[query_index] -= 1
+        if not counts[query_index]:
+            del counts[query_index]
+
+    clusters = {}
+    for support, votes, center, span in sorted(windows, key=lambda row: (-row[0], -row[1], row[2])):
+        # Overlapping windows around one peak should not look like competing timestamps.
+        bucket = math.floor(center / OFFSET_WINDOW_SECONDS)
+        if any(other in clusters and abs(center - clusters[other]["offset_seconds"]) <= OFFSET_WINDOW_SECONDS
+               for other in range(bucket - 1, bucket + 2)):
+            continue
+        clusters[bucket] = {"offset_seconds": center, "votes": votes,
+                            "distinct_query_fingerprints": support,
+                            "span_seconds": round(span, 3)}
+        if len(clusters) == 100:
+            break
+    return [{**cluster, "offset_seconds": round(cluster["offset_seconds"], 3)}
+            for cluster in clusters.values()]
+
+
 def match_fingerprints(
     query: list[Fingerprint], db_path: str | Path = DB_PATH, *,
     min_votes: int | None = None, min_coverage: float | None = None, min_margin: float | None = None,
@@ -207,46 +257,30 @@ def match_fingerprints(
     min_margin = thresholds["min_margin"] if min_margin is None else min_margin
     if not query:
         return {"matched": False, "reason": "No stable musical peaks were found", "candidates": []}
-    hashes = list({f.key for f in query})
-    votes: dict[str, Counter[int]] = defaultdict(Counter)
-    offset_values: dict[tuple[str, int], list[tuple[float, int]]] = defaultdict(list)
+    offsets: dict[str, list[tuple[float, int]]] = defaultdict(list)
+    query_by_hash: dict[int, list[tuple[int, float]]] = defaultdict(list)
+    for query_index, fp in enumerate(query):
+        query_by_hash[fp.key].append((query_index, fp.time_seconds))
+    hashes = list(query_by_hash)
     with connect(db_path) as db:
+        _require_current_index(db)
         for start in range(0, len(hashes), 700):
             block = hashes[start : start + 700]
             marks = ",".join("?" for _ in block)
             rows = db.execute(
                 f"SELECT fingerprint_hash,track_id,anchor_time FROM fingerprints WHERE fingerprint_hash IN ({marks})", block
-            ).fetchall()
-            by_hash: dict[int, list[tuple[str, float]]] = defaultdict(list)
-            for row in rows:
-                by_hash[row["fingerprint_hash"]].append((row["track_id"], row["anchor_time"]))
-            for query_index, fp in enumerate(query):
-                for track_id, reference_time in by_hash.get(fp.key, ()):
-                    offset = reference_time - fp.time_seconds
-                    bucket = round(offset / OFFSET_BIN_SECONDS)
-                    votes[track_id][bucket] += 1
-                    offset_values[(track_id, bucket)].append((offset, query_index))
+            )
+            for key, track_id, reference_time in rows:
+                offsets[track_id].extend(
+                    (reference_time - query_time, query_index)
+                    for query_index, query_time in query_by_hash[key]
+                )
         tracks = {r["id"]: dict(r) for r in db.execute("SELECT * FROM tracks")}
     candidates = []
-    for track_id, buckets in votes.items():
-        groups: list[list[int]] = []
-        for index in sorted(buckets):
-            if not groups or index - groups[-1][-1] > 3:
-                groups.append([index])
-            else:
-                groups[-1].append(index)
-        offset_clusters = []
-        for group in groups:
-            group_votes = sum(buckets[index] for index in group)
-            supporting_offsets = [pair for index in group for pair in offset_values[(track_id, index)]]
-            group_offsets = [offset for offset, _ in supporting_offsets]
-            distinct_support = len({query_index for _, query_index in supporting_offsets})
-            offset_clusters.append({"offset_seconds": round(float(np_median(group_offsets)), 3),
-                                    "votes": group_votes,
-                                    "distinct_query_fingerprints": distinct_support})
-        offset_clusters.sort(key=lambda item: (item["distinct_query_fingerprints"], item["votes"]), reverse=True)
-        winning_cluster = offset_clusters[0]
-        alternatives = [item for item in offset_clusters[:5]
+    for track_id, pairs in offsets.items():
+        clusters = offset_clusters(pairs)
+        winning_cluster = clusters[0]
+        alternatives = [item for item in clusters[:5]
                         if item["distinct_query_fingerprints"] >=
                         winning_cluster["distinct_query_fingerprints"] * 0.28]
         vote_coverage = min(1.0, winning_cluster["votes"] / len(query))
@@ -259,7 +293,7 @@ def match_fingerprints(
             "timestamp_ambiguous": len(alternatives) > 1 and
             alternatives[1]["distinct_query_fingerprints"] >=
             winning_cluster["distinct_query_fingerprints"] * 0.45,
-            "offset_histogram": offset_clusters,
+            "offset_histogram": clusters,
         })
     candidates.sort(key=lambda item: (item["distinct_query_fingerprints"], item["votes"]), reverse=True)
     if not candidates:
@@ -275,14 +309,6 @@ def match_fingerprints(
             "match": top if accepted else None, "candidates": candidates[:5], "query_fingerprints": len(query),
             "runner_up_votes": runner_up, "runner_up_distinct_query_fingerprints": runner_up_distinct,
             "margin": margin, "vote_margin": vote_margin}
-
-
-def np_median(values: list[float]) -> float:
-    values.sort()
-    middle = len(values) // 2
-    if len(values) % 2:
-        return values[middle]
-    return (values[middle - 1] + values[middle]) / 2
 
 
 def recognize_samples(

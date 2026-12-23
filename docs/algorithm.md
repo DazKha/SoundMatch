@@ -1,63 +1,78 @@
-# SoundMatch algorithm and defense notes
+# Thuật toán nhận diện SoundMatch
 
-SoundMatch finds a short recording inside its local SQLite music library. It does not compare waveforms sample by sample and it does not call a remote recognition service.
+1. **Giải mã.** FFmpeg đọc MP3, WAV, WebM/Opus và các định dạng được hỗ trợ. Tín hiệu được trộn thành mono, resample về 11.025 Hz, bỏ DC và chuẩn hóa biên độ.
+2. **STFT.** Dùng cửa sổ Hann dài 2.048 mẫu và hop 256 mẫu, tương đương 23,2 ms. Spectrogram cho biết năng lượng theo thời gian và tần số.
+3. **Spectral peaks.** Tìm cực đại cục bộ trong dải 180–5.000 Hz trên phổ log. Trong nhóm ba frame, giữ tối đa sáu đỉnh mạnh nhất rồi sắp lại theo thời gian. Cách này giúp các đỉnh mạnh ở cuối nhóm có cơ hội được chọn.
+4. **Fingerprint.** Với mỗi anchor, chia vùng target thành các nhóm tám frame theo khoảng cách tới anchor. Chọn đỉnh mạnh nhất trong từng nhóm, lấy tối đa năm nhóm đầu có đỉnh và chỉ dùng target cách anchor khoảng 0,1–2 giây. Hai chỉ số frequency bin và chênh lệch frame đã lượng tử hóa tạo thành một khóa số nguyên. SQLite lưu khóa cùng track ID và thời điểm anchor. SHA-256 chỉ dùng để kiểm tra file trùng khi nhập thư viện.
+5. **Time-offset voting.** Với mỗi khóa trùng, lấy thời điểm anchor trong bài trừ thời điểm anchor trong query. Cửa sổ trượt rộng tối đa 40 ms gom các offset nhất quán. Một fingerprint instance của query góp tối đa một đơn vị support trong mỗi cửa sổ. Xếp hạng bằng distinct support và dùng raw votes để phân xử khi bằng điểm.
+6. **Quyết định và timestamp.** Coverage là distinct support chia số fingerprint của query. Margin là chênh lệch distinct support giữa hai bài đứng đầu chia support của bài đứng đầu. Ứng dụng kiểm tra raw votes, coverage và margin. Median offset trong cửa sổ thắng ước lượng vị trí bắt đầu. Chorus lặp có thể tạo nhiều vị trí hợp lý.
 
-## Processing steps
+## Nguyên nhân lỗi
 
-1. **Decode and normalize.** FFmpeg reads the source format, mixes channels to mono, resamples to 11,025 samples per second, removes the DC mean, and scales the peak. The stored MP3 is kept as supplied; decoding is for indexing and matching.
-2. **Build a spectrogram.** SciPy computes a Hann-window short-time Fourier transform with a 2,048-sample window and 256-sample hop. Each frame describes how much energy appears at each frequency.
-3. **Find local peaks.** In the 180–5,000 Hz band, SoundMatch keeps local maxima above a clip-relative floor. It caps the number of peaks in nearby frames so a loud chord does not flood the fingerprint list.
-4. **Pair peaks.** Each anchor peak is paired with up to five later peaks. A target is 0.1–2.0 seconds after its anchor. This makes each landmark describe two frequencies and the elapsed frames between them.
-5. **Make a fingerprint key.** The two frequency-bin numbers and a quantized time difference are packed into an integer. The database stores each integer with the track ID and the anchor's position in that track. The file's SHA-256 prevents importing the same bytes twice.
-6. **Vote for an offset.** For a query, the engine looks up matching fingerprint keys. For each match it subtracts query time from library time. Matches from the right song tend to agree on the same time offset, so votes are grouped in 0.12-second bins. Each cluster records raw votes and distinct query fingerprint instances supporting it. The winning cluster and song are ranked by distinct support, with raw votes as a tie-breaker. Coverage is distinct support divided by all query fingerprints. A candidate must meet calibrated vote, coverage, and distinct-support margin cutoffs to be accepted.
-7. **Estimate the timestamp.** The strongest offset cluster estimates where the recorded excerpt begins in the identified song. Repeated choruses may create multiple plausible offset clusters; the inspector and CSV retain those alternatives.
+Matcher cũ ghép tiếp các bucket cách nhau tối đa ba bin 120 ms. Chuỗi các bucket gần nhau tạo được một cụm rất dài. Với `mic-failure.webm`, cụm thắng của bài sai trải dài 59,6 giây, với 1.259 votes rải trong 444 bucket. Bucket đông nhất chỉ có 12 votes. Cửa sổ 40 ms giới hạn trực tiếp độ rộng, cho “Thinking Out Loud” 74 support ở 8,916 giây với fingerprint cũ. Runner-up có 9 support. Cùng file đó có ít năng lượng 180–500 Hz hơn bản gốc ở đoạn tương ứng. Hai thay đổi về chọn đỉnh và target giúp tăng số fingerprint ổn định qua đường thu.
 
-## Why the method works
+## Cách đo
 
-Compression, microphone response, and room acoustics can change absolute loudness while leaving many strong frequency landmarks recognizable. A matching pair of peaks is more distinctive than one peak alone. The matching offset provides a second check: unrelated songs can share some landmarks, but their matches usually do not line up at one consistent position.
+- Thư viện có 33 bài từ playlist người dùng, giấy phép chưa được xác minh. File ngoài thư viện chỉ dùng làm query.
+- Seed 529232 tạo bốn đoạn 12 giây để hiệu chỉnh cho mỗi bài đã index và mỗi bài trong 16 bài unknown dành cho hiệu chỉnh. Tập test gồm một đoạn khác cho mỗi bài đã index và 16 bài unknown khác. Chọn ngưỡng bằng dữ liệu hiệu chỉnh và các bản thu microphone phát triển. Báo cáo riêng top-1 trước ngưỡng, đúng/sai sau ngưỡng và từ chối.
+- `benchmark_demo.py` dùng các đoạn 3, 5, 8 và 12 giây ở đầu, giữa và vị trí theo seed. Mỗi bài có thêm một đoạn để thử lần lượt MP3 32/64/128 kbps, nhiễu Gaussian 0/10/20 dB, band-pass, giảm tần số thấp, phản xạ phòng đơn giản, đổi gain và nhiễu nền. Báo cáo synthetic riêng khỏi các bản thu vật lý.
+- `evaluate_v1_1.py` kiểm tra 23 bài đã index và 10 bài giữ lại từ playlist. Evaluation Lab hiển thị phép đo này. Ngưỡng của phép đo nằm trong `thresholds-playlist-split.json`.
 
-The current constants are intentionally small and readable: FFT size 2,048, hop size 256, peak band 180–5,000 Hz, and a 0.12-second offset bin. The distinct-support margin is `(top distinct support - runner-up distinct support) / top distinct support`. The 12-second full-index acceptance cutoffs are 32 raw votes, 5% distinct query-fingerprint coverage, and a 59% distinct-support margin. Raw `vote_coverage` divides votes by query fingerprints and caps at one; several indexed matches for one query fingerprint can inflate it. Acceptance uses `coverage`, the share of distinct query fingerprint instances supporting the winning offset. Both measurements are available in the diagnostic and calibration CSV.
+Xem lệnh chạy và thứ tự demo trong [DEMO.md](DEMO.md).
 
-## Evaluation method
+## Kết quả trước và sau
 
-The app indexes only the 33-track user playlist. `evaluate_v1_1.py` retains the earlier split diagnostic: ten playlist tracks are removed from a temporary 23-track index and act as same-playlist unknowns. Its thresholds are written to `thresholds-playlist-split.json`, so this diagnostic cannot replace the app's deployed thresholds. `calibrate_full_index.py` calibrates against the full 33-track index using four separated 12-second excerpts from every indexed track and four excerpts from each of 16 distinct unknown recordings. The final test uses a different 12-second excerpt from every indexed track and one excerpt from each of 16 other unknown recordings. Unknown audio is query-only and is never imported into the app index.
+| Chỉ số | Baseline | Release |
+| --- | ---: | ---: |
+| Top-1, clean 12 s | 32/33 | 33/33 |
+| Chấp nhận đúng, clean 12 s | 19/33 | 33/33 |
+| Chấp nhận sai, clean 12 s | 0/33 | 0/33 |
+| Từ chối đúng unknown 12 s | 16/16 | 16/16 |
+| Top-1 và chấp nhận đúng, năm mic phát triển | 0/5 và 0/5 | 1/5 và 1/5 |
+| Top-1 và chấp nhận đúng, năm mic kiểm tra mới | 5/5 và 3/5 | 5/5 và 5/5 |
+| Sai số timestamp của top-1 đúng, median / p95 | 6,5 / 1.789,1 ms | 6,0 / 11,4 ms |
+| Thời gian xử lý 49 query, trung bình / p95 | 416 / 769 ms | 355 / 552 ms |
+| Kích thước SQLite | 237.830.144 byte | 224.145.408 byte |
 
-Full-index calibration maximizes correct known accepts subject to at most 5% false accepts among its 64 unknown excerpts and at most one wrong known accept. It selected 32 votes, 5% distinct coverage, and a 59% distinct-support margin. The final known excerpts use different seeded positions, and final unknowns come from different recordings. The held-out final set is scored after the cutoffs are selected.
+Thời gian xử lý trong bảng gồm tạo fingerprint và tra SQLite trên tín hiệu đã giải mã. So sánh timestamp dùng vị trí bắt đầu của clip clean và offset thắng. Ngưỡng chính thức là **16 raw votes, 1% distinct coverage và 10% margin**. Trên tập hiệu chỉnh, hệ thống chấp nhận đúng 131/132 clip clean và từ chối 64/64 clip unknown, với 0 nhận sai.
 
-The benchmark evaluates 2, 3, 5, and 10-second excerpts, MP3 encoding at 32/64/128 kbps, and additive Gaussian noise at 0/10/20 dB SNR. Noise and re-encoding are reproducible transformations of the supplied playlist clips, not room recordings. It also compares unique-hash overlap with the top time-offset-vote candidate on the same 23-track diagnostic queries. Both values are top-1 song selection before the rejection cutoff.
+### Các thử nghiệm
 
-The split UI and CSV report the 23-track diagnostic's clean accuracy and same-playlist unknown rejection, plus a separate known-song score on the full 33-track index using the split's diagnostic threshold. The full-index calibration writes a separate summary for independent unknown recordings and updates the app threshold. Recognition latency covers fingerprinting and SQLite matching of already-decoded samples; it excludes file decoding and browser upload time. Index size is the actual SQLite file size after the evaluation copy is vacuumed. Both winning-offset error and nearest-supported-alternative error are reported: a repeated chorus can make the strongest offset land on a different repetition even when the right song is found.
+| Cấu hình | Top-1 clean trên 22 đoạn pilot | Support ở 8,916 s của file mic lỗi | Top-1 đúng trên năm mic phát triển |
+| --- | ---: | ---: | ---: |
+| Cửa sổ 40 ms, fingerprint cũ | 22/22 | 74 | 2/5 |
+| Cửa sổ 80 ms, fingerprint cũ | 22/22 | 76 | 2/5 |
+| Cửa sổ 120 ms, fingerprint cũ | 22/22 | 77 | 2/5 |
+| Cửa sổ 200 ms, fingerprint cũ | 22/22 | 78 | 1/5 |
+| Cực đại local trong histogram, vùng lân cận ±1 hop | 22/22 | 81 | 1/5 |
+| Chỉ bin mạnh nhất, vùng lân cận ±1 hop | 22/22 | 81 | 1/5 |
+| Cửa sổ 40 ms, chọn peak mạnh | 22/22 | 160 | 1/5 |
+| Cửa sổ 40 ms, chọn peak và năm target mạnh | 22/22 | 263 | 1/5 |
+| Tám target mạnh | 22/22 | 456 | 1/5 |
+| Mười target mạnh | 22/22 | 549 | 1/5 |
+| Spectral whitening nhẹ và năm target mạnh | 22/22 | 331 | 1/5 |
 
-## Measured results
+Các top-1 yếu từ cửa sổ khác nhau có thể rơi vào đoạn lặp hoặc do trùng khóa. Ví dụ ở 40 ms với fingerprint cũ, một clip “Thinking Out Loud” khác đứng đầu với bảy support nhưng offset 155,852 s, trong khi đoạn phát ở đầu bài. 40 ms có margin lớn nhất cho clip lỗi trong các cách chia cửa sổ đã đo và đứng đầu đúng ở hai bản thu cũ trước ngưỡng. Tăng lên tám hoặc mười target làm index lớn hơn khoảng 60% hoặc 100% so với năm target mà số clip mic nhận diện đúng giữ nguyên. Whitening tăng support cho clip lỗi nhưng chưa cải thiện số clip được nhận. Bản release dùng năm target và phổ log gốc. Ở pilot band-pass chín bài, median support tăng từ 832 lên 1.148 khi chọn target mạnh; cả hai cấu hình nhận đúng 9/9.
 
-The split diagnostic is generated by `python3 backend/scripts/evaluate_v1_1.py --dataset playlist`. Full-index acceptance is calibrated by `python3 backend/scripts/calibrate_full_index.py` with separate unknown calibration and final test recordings. Summaries and thresholds are saved under ignored `backend/data/evaluation/`.
+Mật độ fingerprint median của clean và unknown 12 giây lần lượt là 382 và 386 mỗi giây. Năm bản thu phát triển có khoảng 325–403 fingerprint mỗi giây. Mật độ tương đương nhưng match rải rác ở các bản thu yếu, nên giảm số fingerprint đồng loạt chưa có căn cứ. Prototype nới ±1 FFT bin từ lần trước làm margin của clip lỗi còn 1,3% và chỉ chấp nhận đúng 0/23 clip clean ở ngưỡng cũ.
 
-The new 12-second calibration used 132 known excerpts and 64 excerpts from 16 separate unknown recordings. The selected cutoff accepted 66 correct known calibration excerpts, no wrong known excerpts, and 3 unknown excerpts. On the separate final set, raw-vote ranking with the previous 32/12%/43% cutoffs produced 30/33 top-1 ranking, 17 correct known accepts, zero wrong known accepts, and 6 accepted unknowns. Ranking by distinct support and applying the calibrated 32/5%/59% cutoffs produced 32/33 top-1 ranking, 19 correct known accepts, zero wrong known accepts, and zero accepted unknowns. The `scores-full-index.csv` file has per-query scores for the current run.
+### Microphone vật lý
 
-The exact browser failure is saved at `backend/data/evaluation/mic-failure.webm`. FFprobe reports 11.699 seconds, mono Opus, 48 kHz. It produces 4,233 query fingerprints and 875 peaks. The top candidate is “Something Just Like This” (1,259 votes, 559 distinct supports, 13.2% coverage, offset +20.991 s); “Thinking Out Loud” ranks fourth. The correct song has a 144-support offset cluster at +8.916 s and a stronger 249-support cluster at +204.127 s. The top candidate passes the vote and coverage cutoffs, but its 36.7% lead fails the 59% margin cutoff. Lowering that cutoff enough to accept this result would accept the wrong song.
+File lỗi của người dùng, `mic-failure.webm`, được nhận đúng là **Thinking Out Loud**, offset **8,916 s**, **263** distinct support trên **4.231** fingerprint, coverage **6,22%**, margin **93,16%**. Trước khi sửa, “Something Just Like This” đứng đầu và query bị từ chối. Bốn clip cũ còn lại đều bị từ chối với top-1 sai. Tất cả năm clip phát triển có 0 chấp nhận sai.
 
-The indexed “Thinking Out Loud” MP3 matches the supplied playlist file byte-for-byte (SHA-256 `fe42d88170425ffabbbf757860153d300c01f495eaf82b5933eb1bdc36bf3cc1`). A clean 11.7-second excerpt from 0 s ranks the correct song first (452 distinct supports), but is rejected at a 31.6% lead. A clean excerpt from +8.916 s is accepted at that offset with 1,074 supports and a 63.7% lead. The microphone clip has just 144 supports at the same offset. Its lower 180–500 Hz magnitude and extra detected peaks show a capture-spectrum difference; the exact-hash alignment is evidence for audio from the indexed version, making a different version less likely but not ruling it out. The weak support and shifted strongest cluster point to capture-chain changes and uncertain segment alignment. The margin rule correctly prevents a false accept, and this alignment does not establish that playback began at 0 s.
+Năm bản thu kiểm tra mới gồm “Thinking Out Loud”, “Something Just Like This”, “Firework”, “7 Years” và “Shape of You”. Phát qua loa tích hợp và thu bằng MacBook Pro Microphone. Chrome báo đầu vào mono 96 kHz, echo cancellation, noise suppression và auto gain control đều tắt. File tải xuống là WebM/Opus mono 48 kHz, dài 11,939 s, mức peak từ −10,54 đến −5,32 dBFS. FFmpeg giải mã cả năm file. Tất cả được chấp nhận đúng. Thời gian từ file đến kết quả, gồm giải mã, trung bình 325 ms và p95 412 ms. Lần thử thêm với “Firework” ở một vị trí khác được API nhận đúng trực tiếp từ màn hình ghi âm và xuất file để phát lại.
 
-The UI offers a download link for the exact MediaRecorder blob sent to `/api/recognize` and now requests `autoGainControl: false`, as well as disabled echo cancellation and noise suppression. Four earlier 12-second speaker-to-microphone recordings plus the supplied failure all have incorrect top-1 rankings and are rejected (0/5 correct top-1, 0/5 correct accepts, 0/5 wrong accepts, 5/5 known rejections). No unknown microphone recordings are available. In a same-playlist 12-second check against a temporary 23-track index, exact hashes gave 22/23 clean known top-1 rankings, 13/23 correct accepts, zero wrong accepts, 10/23 known rejections, and zero false accepts among 10 held-out playlist clips. A separate run of the official 5-second split evaluator calibrated 64 votes, 4% coverage, and a 50% margin from 46 known and 40 held-out excerpts; its final split accepted 19/23 known clips correctly, had zero wrong known accepts and 4 known rejections, and falsely accepted 1/10 held-out playlist clips.
+Các phép đo mới chỉ xác nhận đường thu của máy đã thử. Chất lượng ở phòng học, thiết bị khác và với unknown qua microphone vẫn chưa được đo.
 
-A query-side prototype allowing ±1 FFT-bin tolerance ranked the supplied failure correctly, but the lead was only 1.3%; with the deployed cutoff it accepted 0/23 clean known clips and rejected all 10/10 unknown clips. This broad tolerance was not adopted because it did not preserve a usable confidence margin. The new browser capture constraint applies only to future recordings; these saved captures predate it, and no controlled before/after microphone capture has been measured. Results apply to this 33-track playlist and small held-out set, not a broad music catalog.
+### Độ bền và thời gian xử lý
 
-The generated 12-second physical test files and databases remain under ignored `backend/data/`. The original recording can be downloaded from the app and diagnosed with FFmpeg directly; WebM/Opus does not need WAV conversion. These measurements apply only to this playlist and small local unknown sample; they are not evidence of accuracy on a broad music catalog.
+| Độ dài clip clean | Top-1 trước → sau | Chấp nhận đúng trước → sau |
+| --- | ---: | ---: |
+| 3 giây | 89 → 94 / 99 | 68 → 91 / 99 |
+| 5 giây | 94 → 97 / 99 | 70 → 97 / 99 |
+| 8 giây | 95 → 98 / 99 | 67 → 97 / 99 |
+| 12 giây | 95 → 99 / 99 | 56 → 99 / 99 |
 
-## Questions for a project defense
+Không có chấp nhận sai trong 396 query clean ở mỗi cấu hình. Release nhận đúng 33/33 query cho từng mức MP3 32, 64 và 128 kbps, từng mức nhiễu Gaussian 0, 10 và 20 dB SNR, và từng biến đổi microphone mô phỏng. Baseline chỉ chấp nhận 1/33 ở 0 dB và 8/33 với phản xạ đơn giản. Silence bị từ chối. Backend tests cũng kiểm tra speech và nhiễu môi trường tổng hợp.
 
-**Why use a spectrogram?** A waveform gives amplitude over time. The spectrogram makes frequency changes visible in each short frame, which is a useful representation for music landmarks.
-
-**What does the hop size control?** It sets the time step between adjacent STFT frames. Here, 256 samples at 11,025 Hz is about 23 ms. A smaller hop gives denser timing at a higher processing and storage cost.
-
-**Why pair two peaks?** One peak may occur in many songs. Two frequencies plus their relative timing make a more selective landmark while remaining fairly stable after audio is recorded through a microphone.
-
-**Why vote on time offsets?** A true excerpt match should put many landmark pairs at nearly the same location in the indexed track. Random shared frequencies usually produce scattered offsets.
-
-**How does the system reject an unknown song?** It rejects a query when the leading candidate has too few votes, too little distinct query-fingerprint support at one offset, or too small a distinct-support lead over the runner-up. App thresholds are calibrated on the full 33-track index with query-only unknown recordings that are separate from the final unknown test.
-
-**What does the timestamp mean?** It is the estimated start position of the clip within the identified audio file, based on the strongest cluster of reference-time minus query-time votes.
-
-**Why can repeated music give more than one timestamp?** A repeated chorus can contain nearly identical fingerprints at two different positions. SoundMatch keeps strong alternate offset clusters and reports ambiguity rather than claiming every offset is unique.
-
-**What are the main limitations?** The supplied set has only 33 recordings and its licensing was not verified by the application. The full-index rule accepted 19/33 final known excerpts, with zero wrong known accepts and zero accepted of 16 separate unknown recordings. The previous raw-vote rule on those same windows accepted 17/33 known excerpts and six unknowns; top-1 ranking was 30/33. All five available physical microphone captures are rejected; the exact supplied clip ranks the wrong song first. The new browser gain-control constraint has not yet been validated with a fresh capture. Results should not be generalized to commercial-catalog scale.
+Trên 759 query clean và mô phỏng, trung bình là 274 ms và p95 là 493 ms, tính từ tín hiệu đã giải mã. Kết quả từng query nằm trong `backend/data/evaluation/demo/robustness.csv`. Với index thử nghiệm 23 bài, Evaluation Lab chấp nhận đúng 23/23 bài và từ chối 10/10 bài giữ lại. File CSV tải được khi chặn mạng bên ngoài và ngưỡng production giữ nguyên.

@@ -13,7 +13,7 @@ type Inspection = {
   spectrogram_min_hz: number; spectrogram_max_hz: number
   peaks: {time: number; frequency: number}[]
   fingerprints: {time: number; delta_seconds: number; low_frequency_bin: number; high_frequency_bin: number}[]
-  fingerprint_count: number; votes: {offset_seconds: number; votes: number}[]; match: Recognition
+  fingerprint_count: number; votes: OffsetCluster[]; match: Recognition
 }
 type Summary = Record<string, any>
 type LibraryStats = {
@@ -334,7 +334,7 @@ function SignalInspector({tracks}: {tracks: Track[]}) {
       <section className="panel chart-panel"><ChartTitle number="01" title="Waveform" description="RMS amplitude envelope from decoded samples"/><WaveformChart values={inspection.waveform}/><div className="axis-caption"><span>Time · 0 s</span><span>{inspection.duration_seconds.toFixed(1)} s</span><span>Amplitude</span></div></section>
       <section className="panel chart-panel"><ChartTitle number="02" title="Spectrogram & local peaks" description="Log magnitude from the STFT. Dots mark detected local spectral maxima."/><SpectrogramChart inspection={inspection}/><div className="chart-legend"><span><i className="legend-peak"/> Detected peak</span><span>Frequency · {inspection.spectrogram_min_hz}–{inspection.spectrogram_max_hz} Hz</span><span>{inspection.duration_seconds.toFixed(1)} seconds</span></div></section>
       <div className="inspector-two-col"><section className="panel chart-panel"><ChartTitle number="03" title="Constellation map" description="Anchors connect to future peaks used to build hashes."/><ConstellationChart inspection={inspection}/><div className="chart-legend"><span><i className="legend-line"/> Fingerprint pair</span><span>{inspection.fingerprints.length} displayed</span></div></section>
-        <section className="panel chart-panel vote-panel"><ChartTitle number="04" title="Time-offset voting" description="Each cluster groups votes for one likely position in the track."/>{inspection.votes.length ? <VoteChart values={inspection.votes}/> : <div className="empty-inline">No matching hash offsets were found.</div>}<div className="axis-caption"><span>Candidate track time</span><span>Fingerprint votes</span></div></section></div>
+        <section className="panel chart-panel vote-panel"><ChartTitle number="04" title="Time-offset voting" description="The strongest windows are ordered by estimated track position."/>{inspection.votes.length ? <VoteChart values={inspection.votes}/> : <div className="empty-inline">No matching hash offsets were found.</div>}<div className="axis-caption"><span>Candidate track time</span><span>Distinct fingerprint support</span></div></section></div>
       <section className="panel pairs-panel"><ChartTitle number="05" title="Example fingerprint pairs" description="A compact sample of the actual anchor, target interval and frequency bins."/><div className="table-wrap"><table><thead><tr><th>Anchor time</th><th>Δ time</th><th>Anchor bin</th><th>Target bin</th><th>Hash input</th></tr></thead><tbody>{inspection.fingerprints.slice(0,12).map((pair, index) => <tr key={index}><td>{pair.time.toFixed(2)} s</td><td>{pair.delta_seconds.toFixed(2)} s</td><td>{pair.low_frequency_bin}</td><td>{pair.high_frequency_bin}</td><td><span className="hash-chip">{pair.low_frequency_bin} · {pair.high_frequency_bin} · {Math.round(pair.delta_seconds * 11025 / 256)}</span></td></tr>)}</tbody></table></div></section>
     </div>}
   </>
@@ -368,9 +368,17 @@ function ConstellationChart({inspection}: {inspection: Inspection}) {
     {inspection.fingerprints.slice(0,120).map((pair,index)=>{const x=pair.time/maxTime*1000,x2=Math.min(1000,(pair.time+pair.delta_seconds)/maxTime*1000);const y=300-pair.low_frequency_bin/1024*300,y2=300-pair.high_frequency_bin/1024*300;return <g key={index}><line x1={x} y1={y} x2={x2} y2={y2} stroke="#42cbd3" strokeOpacity=".42"/><circle cx={x} cy={y} r="2.5" fill="#e8c967"/><circle cx={x2} cy={y2} r="2" fill="#54cad2"/></g>})}
   </svg>
 }
-function VoteChart({values}: {values: {offset_seconds: number; votes: number}[]}) {
-  const bars=useMemo(()=>[...values].sort((a,b)=>a.offset_seconds-b.offset_seconds).slice(-100),[values]);const max=Math.max(...bars.map((v)=>v.votes),1)
-  return <div className="vote-chart">{bars.map((item,index)=><div key={`${item.offset_seconds}-${index}`} className="vote-bar-wrap" title={`${timeLabel(item.offset_seconds)} · ${item.votes} votes`}><i className="vote-bar" style={{height:`${Math.max(2,item.votes/max*100)}%`}}/></div>)}</div>
+type OffsetCluster = {offset_seconds: number; votes: number; distinct_query_fingerprints: number}
+
+function VoteChart({values}: {values: OffsetCluster[]}) {
+  const bars = useMemo(() => values.slice(0, 100).sort((a, b) => a.offset_seconds - b.offset_seconds), [values])
+  const max = Math.max(...bars.map((bar) => bar.distinct_query_fingerprints), 1)
+  return <div className="vote-chart">{bars.map((bar, index) =>
+    <div key={index} className="vote-bar-wrap"
+      title={`${bar.offset_seconds.toFixed(3)} s · ${bar.distinct_query_fingerprints} distinct fingerprints · ${bar.votes} votes`}>
+      <i className="vote-bar" style={{height: `${Math.max(2, bar.distinct_query_fingerprints / max * 100)}%`}}/>
+    </div>
+  )}</div>
 }
 
 function EvaluationLab({trackCount}: {trackCount: number}) {

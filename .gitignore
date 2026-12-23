@@ -13,3 +13,6 @@ backend/data/import_reports/
 backend/data/real_world/prepare_report.json
 __pycache__/
 .pytest_cache/
+
+backend/data/experiments/
+backend/data/demo/
