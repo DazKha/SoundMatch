@@ -129,7 +129,9 @@ function Recognize({tracks, engineReady}: {tracks: Track[]; engineReady: boolean
   const startRecording = async () => {
     setError(''); setResult(null)
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: false, noiseSuppression: false}})
+      const stream = await navigator.mediaDevices.getUserMedia({audio: {
+        echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+      }})
       streamRef.current = stream
       const context = new AudioContext(); audioContextRef.current = context
       const analyser = context.createAnalyser(); analyser.fftSize = 1024; analyserRef.current = analyser
