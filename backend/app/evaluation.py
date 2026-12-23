@@ -229,7 +229,10 @@ def run_dataset_evaluation(db_path: Path = DB_PATH, dataset: str = "playlist", s
     with tempfile.TemporaryDirectory(prefix="soundmatch-playlist-") as temporary:
         active_db = _evaluation_database(source_db, Path(temporary) / "playlist-evaluation.sqlite3", holdout_ids)
         thresholds = _tune(calibration, active_db)
-        (RESULT_DIR / "thresholds.json").write_text(json.dumps(thresholds, indent=2) + "\n", encoding="utf-8")
+        # This legacy split is diagnostic only; it must not replace the deployed
+        # full-index thresholds used by the 33-track application.
+        (RESULT_DIR / "thresholds-playlist-split.json").write_text(
+            json.dumps(thresholds, indent=2) + "\n", encoding="utf-8")
         indexed_id_set = {track["id"] for track in indexed_tracks}
 
         def recognize(item: dict, condition: str, samples: np.ndarray | None = None,

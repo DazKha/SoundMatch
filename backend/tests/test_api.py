@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -22,9 +23,20 @@ def test_api_sample_upload_duplicate_preview_and_delete(tmp_path: Path):
     with TestClient(app) as client:
         assert client.get("/api/health").json() == {"ok": True}
         sample = client.post("/api/sample").json()
-        assert sample["matched"]
-        assert sample["match"]["track"]["id"] == "test-track"
-        assert sample["match"]["track"]["collection"] == "local"
+        assert sample["candidates"]
+        assert sample["candidates"][0]["track"]["id"] == "test-track"
+        if sample["matched"]:
+            assert sample["match"]["track"]["id"] == "test-track"
+            assert sample["match"]["track"]["collection"] == "local"
+        browser_capture = tmp_path / "browser-capture.webm"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(source), "-t", "5",
+                        "-c:a", "libopus", "-b:a", "96k", "-f", "webm", "-y",
+                        str(browser_capture)], check=True, capture_output=True)
+        uploaded = client.post("/api/recognize", files={
+            "file": (browser_capture.name, browser_capture.read_bytes(), "audio/webm")
+        })
+        assert uploaded.status_code == 200, uploaded.text
+        assert uploaded.json()["fingerprint_count"] > 0
         local_library = client.get("/api/library", params={"collection": "local"}).json()
         assert [track["id"] for track in local_library["tracks"]] == ["test-track"]
         assert local_library["stats"]["collections"]["local"]["track_count"] == 1

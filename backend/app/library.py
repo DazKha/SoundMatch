@@ -17,10 +17,10 @@ DATA_DIR = ROOT / "data"
 AUDIO_DIR = DATA_DIR / "audio"
 DB_PATH = DATA_DIR / "soundmatch.sqlite3"
 OFFSET_BIN_SECONDS = 0.12
-# Fallback from the last measured user-playlist calibration.
-MIN_MATCH_VOTES = 64
-MIN_COVERAGE = 0.08
-MIN_MARGIN = 0.50
+# Measured on the 33-track index with 12-second held-out queries.
+MIN_MATCH_VOTES = 32
+MIN_COVERAGE = 0.05
+MIN_MARGIN = 0.59
 
 
 def active_thresholds() -> dict[str, float]:
@@ -209,7 +209,7 @@ def match_fingerprints(
         return {"matched": False, "reason": "No stable musical peaks were found", "candidates": []}
     hashes = list({f.key for f in query})
     votes: dict[str, Counter[int]] = defaultdict(Counter)
-    offset_values: dict[tuple[str, int], list[float]] = defaultdict(list)
+    offset_values: dict[tuple[str, int], list[tuple[float, int]]] = defaultdict(list)
     with connect(db_path) as db:
         for start in range(0, len(hashes), 700):
             block = hashes[start : start + 700]
@@ -220,12 +220,12 @@ def match_fingerprints(
             by_hash: dict[int, list[tuple[str, float]]] = defaultdict(list)
             for row in rows:
                 by_hash[row["fingerprint_hash"]].append((row["track_id"], row["anchor_time"]))
-            for fp in query:
+            for query_index, fp in enumerate(query):
                 for track_id, reference_time in by_hash.get(fp.key, ()):
                     offset = reference_time - fp.time_seconds
                     bucket = round(offset / OFFSET_BIN_SECONDS)
                     votes[track_id][bucket] += 1
-                    offset_values[(track_id, bucket)].append(offset)
+                    offset_values[(track_id, bucket)].append((offset, query_index))
         tracks = {r["id"]: dict(r) for r in db.execute("SELECT * FROM tracks")}
     candidates = []
     for track_id, buckets in votes.items():
@@ -238,30 +238,43 @@ def match_fingerprints(
         offset_clusters = []
         for group in groups:
             group_votes = sum(buckets[index] for index in group)
-            group_offsets = [offset for index in group for offset in offset_values[(track_id, index)]]
+            supporting_offsets = [pair for index in group for pair in offset_values[(track_id, index)]]
+            group_offsets = [offset for offset, _ in supporting_offsets]
+            distinct_support = len({query_index for _, query_index in supporting_offsets})
             offset_clusters.append({"offset_seconds": round(float(np_median(group_offsets)), 3),
-                                    "votes": group_votes})
-        offset_clusters.sort(key=lambda item: item["votes"], reverse=True)
+                                    "votes": group_votes,
+                                    "distinct_query_fingerprints": distinct_support})
+        offset_clusters.sort(key=lambda item: (item["distinct_query_fingerprints"], item["votes"]), reverse=True)
         winning_cluster = offset_clusters[0]
         alternatives = [item for item in offset_clusters[:5]
-                        if item["votes"] >= winning_cluster["votes"] * 0.28]
-        coverage = min(1.0, winning_cluster["votes"] / len(query))
+                        if item["distinct_query_fingerprints"] >=
+                        winning_cluster["distinct_query_fingerprints"] * 0.28]
+        vote_coverage = min(1.0, winning_cluster["votes"] / len(query))
+        coverage = winning_cluster["distinct_query_fingerprints"] / len(query)
         candidates.append({
             "track": tracks[track_id], "votes": winning_cluster["votes"], "coverage": coverage,
+            "vote_coverage": vote_coverage,
+            "distinct_query_fingerprints": winning_cluster["distinct_query_fingerprints"],
             "offset_seconds": winning_cluster["offset_seconds"], "offset_alternatives": alternatives,
-            "timestamp_ambiguous": len(alternatives) > 1 and alternatives[1]["votes"] >= winning_cluster["votes"] * 0.45,
+            "timestamp_ambiguous": len(alternatives) > 1 and
+            alternatives[1]["distinct_query_fingerprints"] >=
+            winning_cluster["distinct_query_fingerprints"] * 0.45,
             "offset_histogram": offset_clusters,
         })
-    candidates.sort(key=lambda item: item["votes"], reverse=True)
+    candidates.sort(key=lambda item: (item["distinct_query_fingerprints"], item["votes"]), reverse=True)
     if not candidates:
         return {"matched": False, "reason": "No fingerprint hashes were found in this library", "candidates": []}
     top = candidates[0]
     runner_up = candidates[1]["votes"] if len(candidates) > 1 else 0
-    margin = (top["votes"] - runner_up) / max(top["votes"], 1)
+    runner_up_distinct = candidates[1]["distinct_query_fingerprints"] if len(candidates) > 1 else 0
+    margin = (top["distinct_query_fingerprints"] - runner_up_distinct) / max(
+        top["distinct_query_fingerprints"], 1)
+    vote_margin = (top["votes"] - runner_up) / max(top["votes"], 1)
     accepted = top["votes"] >= min_votes and top["coverage"] >= min_coverage and margin >= min_margin
     return {"matched": accepted, "reason": "" if accepted else "The strongest match was not distinct enough",
             "match": top if accepted else None, "candidates": candidates[:5], "query_fingerprints": len(query),
-            "runner_up_votes": runner_up, "margin": margin}
+            "runner_up_votes": runner_up, "runner_up_distinct_query_fingerprints": runner_up_distinct,
+            "margin": margin, "vote_margin": vote_margin}
 
 
 def np_median(values: list[float]) -> float:

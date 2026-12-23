@@ -98,6 +98,7 @@ function Recognize({tracks, engineReady}: {tracks: Track[]; engineReady: boolean
   const [recording, setRecording] = useState(false)
   const [error, setError] = useState('')
   const [review, setReview] = useState('')
+  const [captureDownload, setCaptureDownload] = useState<{url: string; filename: string} | null>(null)
   const [sourceLabel, setSourceLabel] = useState('')
   const [sampleTrack, setSampleTrack] = useState('')
   const [elapsed, setElapsed] = useState(0)
@@ -141,8 +142,12 @@ function Recognize({tracks, engineReady}: {tracks: Track[]; engineReady: boolean
         cancelAnimationFrame(frameRef.current); stream.getTracks().forEach((track) => track.stop())
         await context.close(); streamRef.current = null; audioContextRef.current = null
         const blob = new Blob(chunksRef.current, {type: recorder.mimeType || 'audio/webm'})
-        const file = new File([blob], 'microphone-capture.webm', {type: blob.type})
-        setReview(URL.createObjectURL(blob)); setSourceLabel('Microphone recording')
+        const extension = blob.type.includes('webm') ? 'webm' : blob.type.includes('mp4') ? 'm4a'
+          : blob.type.includes('ogg') ? 'ogg' : blob.type.includes('wav') ? 'wav' : 'audio'
+        const filename = `microphone-capture.${extension}`
+        const file = new File([blob], filename, {type: blob.type})
+        const url = URL.createObjectURL(blob)
+        setReview(url); setCaptureDownload({url, filename}); setSourceLabel('Microphone recording')
         await identifyFile(file)
       }
       recorder.start(); setRecording(true); setElapsed(0); frameRef.current = requestAnimationFrame(drawLive)
@@ -159,6 +164,7 @@ function Recognize({tracks, engineReady}: {tracks: Track[]; engineReady: boolean
   const upload = async (file?: File) => {
     if (!file) return
     if (review) URL.revokeObjectURL(review)
+    setCaptureDownload(null)
     setReview(URL.createObjectURL(file)); setSourceLabel(file.name)
     await identifyFile(file)
   }
@@ -200,7 +206,7 @@ function Recognize({tracks, engineReady}: {tracks: Track[]; engineReady: boolean
           <button className="button button-quiet" disabled={loading || !tracks.length} onClick={() => void trySample()}><Play size={15} fill="currentColor"/> Try sample</button>
         </div>
         {error && <div className="notice error-notice"><CircleHelp size={16}/>{error}</div>}
-        {review && <div className="audio-review"><div><FileAudio size={16}/><span>REVIEW · {sourceLabel}</span></div><audio src={review} controls/></div>}
+        {review && <div className="audio-review"><div><span className="review-label"><FileAudio size={16}/><span>REVIEW · {sourceLabel}</span></span>{captureDownload && <a className="button button-quiet" href={captureDownload.url} download={captureDownload.filename}><Download size={14}/> Download recording</a>}</div><audio src={review} controls/></div>}
       </section>
       <aside className="panel listen-notes">
         <div className="panel-label">HOW TO GET A GOOD MATCH</div>

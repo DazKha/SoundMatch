@@ -129,6 +129,8 @@ a { color: inherit; text-decoration: none; }
 .info-notice { color: #a6d7d5; border-color: #2b5554; background: #142825; }
 .audio-review { margin-top: 14px; padding: 10px; border: 1px solid #263842; border-radius: 6px; background: #0b131b; }
 .audio-review > div { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; color: #90a0ab; font-size: 8px; font-weight: 700; letter-spacing: .08em; }
+.audio-review .review-label { display: inline-flex; align-items: center; gap: 7px; }
+.audio-review .button { margin-left: auto; min-height: 27px; font-size: 9px; text-decoration: none; }
 .audio-review audio { width: 100%; height: 30px; }
 .result-panel { position: relative; margin-top: 16px; padding: 18px; display: flex; align-items: flex-start; gap: 14px; }
 .result-cover { width: 59px; height: 59px; flex: 0 0 auto; display: grid; place-items: center; position: relative; overflow: hidden; border: 1px solid #3a6970; border-radius: 8px; color: #a0eff0; background: #14333b; }

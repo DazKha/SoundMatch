@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 
 from app.audio import SAMPLE_RATE, decode_audio
-from app.fingerprint import FFT_SIZE, HOP_SIZE, make_fingerprints
-from app.library import DB_PATH, list_tracks, recognize_samples
+from app.fingerprint import FFT_SIZE, HOP_SIZE, Fingerprint, make_fingerprints
+from app.library import DB_PATH, connect, initialize, list_tracks, match_fingerprints, recognize_samples
 
 
 def prepared_tracks():
@@ -38,6 +38,11 @@ def test_random_unaligned_music_excerpt_contains_correct_candidate_and_offset(se
     # Top-1 recognition accuracy is measured separately by the playlist benchmark.
     candidate = next((item for item in result["candidates"] if item["track"]["id"] == track["id"]), None)
     assert candidate is not None, result
+    assert candidate["distinct_query_fingerprints"] <= result["query_fingerprints"]
+    assert candidate["coverage"] == candidate["distinct_query_fingerprints"] / result["query_fingerprints"]
+    assert candidate["vote_coverage"] >= candidate["coverage"]
+    assert all(cluster["distinct_query_fingerprints"] <= cluster["votes"]
+               for cluster in candidate["offset_histogram"])
     offsets = [item["offset_seconds"] for item in candidate["offset_alternatives"]]
     assert min(abs(offset - start) for offset in offsets) < 0.4
 
@@ -45,6 +50,37 @@ def test_random_unaligned_music_excerpt_contains_correct_candidate_and_offset(se
 def test_silence_is_rejected():
     result = recognize_samples(np.zeros(5 * SAMPLE_RATE, dtype=np.float32))
     assert not result["matched"]
+
+
+def test_candidate_ranking_prefers_distinct_support_over_duplicate_votes(tmp_path: Path):
+    database = tmp_path / "support-ranking.sqlite3"
+    initialize(database)
+    with connect(database) as db:
+        for track_id in ("duplicate-votes", "distinct-support"):
+            db.execute(
+                "INSERT INTO tracks(id,title,artist,audio_path,audio_sha256,duration_seconds) "
+                "VALUES(?,?,?,?,?,?)",
+                (track_id, track_id, "test", "missing-audio", f"sha-{track_id}", 20),
+            )
+        query = [Fingerprint(100 + index, float(index), 0, 0, 0) for index in range(4)]
+        rows = []
+        for fingerprint in query[:2]:
+            rows.extend((fingerprint.key, "duplicate-votes", fingerprint.time_seconds + 10)
+                        for _ in range(4))
+        rows.extend((fingerprint.key, "distinct-support", fingerprint.time_seconds + 10)
+                    for fingerprint in query)
+        db.executemany(
+            "INSERT INTO fingerprints(fingerprint_hash,track_id,anchor_time) VALUES(?,?,?)", rows
+        )
+
+    result = match_fingerprints(query, database, min_votes=0, min_coverage=0, min_margin=0)
+
+    assert result["candidates"][0]["track"]["id"] == "distinct-support"
+    assert result["candidates"][0]["votes"] == 4
+    assert result["candidates"][0]["distinct_query_fingerprints"] == 4
+    assert result["margin"] == 0.5
+    assert result["candidates"][1]["votes"] == 8
+    assert result["candidates"][1]["distinct_query_fingerprints"] == 2
 
 
 def test_environmental_noise_like_audio_is_rejected():
